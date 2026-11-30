@@ -21,6 +21,33 @@ const DEFAULT_CLAIM_TTL_MS = 5 * 60 * 1000;
 // because the cost of one indexed Mongo query is negligible.
 const DEFAULT_POLL_INTERVAL_MS = 2000;
 
+// How long a partitioned job waits when an older job of its partition is still
+// unfinished.
+const PARTITION_DEFER_MS = 300;
+
+/**
+ * A readable reason for a job failure. Network errors such as a refused
+ * connection come as an AggregateError with an empty message (one inner error
+ * per address tried), so fall back to the code and the inner errors.
+ */
+function describeError(error) {
+  if (!error) {
+    return 'unknown error';
+  }
+  if (typeof error === 'string') {
+    return error;
+  }
+  if (error.message) {
+    return error.message;
+  }
+  // axios keeps the AggregateError on `cause` and the request on `config`
+  const list = error.errors || error.cause?.errors;
+  const inner = Array.isArray(list) ? [...new Set(list.map(e => e?.message || e?.code).filter(Boolean))] : [];
+  const url = error.config?.url ? ` (${error.config.method ? `${error.config.method.toUpperCase()} ` : ''}${error.config.url})` : '';
+  const text = [error.code || error.cause?.code, inner.join('; ')].filter(Boolean).join(': ');
+  return (text || error.name || String(error)) + url;
+}
+
 class JobQueueService {
   constructor() {
     this.workers = new Map(); // queueName → { stop }
@@ -38,6 +65,8 @@ class JobQueueService {
    * @param {number} [opts.delayMs]
    * @param {number} [opts.maxAttempts]
    * @param {Object} [opts.context]   - free-form context for observability
+   * @param {string} [opts.partition] - ordering key (see runWorker `partitioned`)
+   * @param {Date}   [opts.runAt]     - absolute run time (overrides delayMs)
    */
   async enqueue(queue, payload, opts = {}) {
     const {
@@ -45,6 +74,8 @@ class JobQueueService {
       delayMs = 0,
       maxAttempts = 5,
       context = {},
+      partition = null,
+      runAt = null,
     } = opts;
 
     try {
@@ -53,9 +84,10 @@ class JobQueueService {
         payload,
         dedup_key: dedupKey,
         state: 'pending',
-        available_at: new Date(Date.now() + delayMs),
+        available_at: runAt ? new Date(runAt) : new Date(Date.now() + delayMs),
         max_attempts: maxAttempts,
         context,
+        partition,
       });
       return job;
     } catch (e) {
@@ -98,6 +130,41 @@ class JobQueueService {
     );
   }
 
+  /**
+   * Put a claimed job back without counting the attempt (e.g. "not my turn yet",
+   * "the send is paused", "outside quiet hours").
+   */
+  async defer(job, delayMs, { runAt = null } = {}) {
+    await JobQueue.updateOne(
+      { _id: job._id },
+      {
+        $set: {
+          state: 'pending',
+          available_at: runAt ? new Date(runAt) : new Date(Date.now() + delayMs),
+          claimed_by: null,
+          claimed_at: null,
+        },
+        $inc: { attempts: -1 },
+      }
+    );
+  }
+
+  /**
+   * Whether an older, unfinished job exists in the same partition. Used to keep
+   * jobs of one partition in creation order across instances.
+   */
+  async hasOlderInPartition(job) {
+    if (!job.partition) return false;
+    const older = await JobQueue.exists({
+      queue: job.queue,
+      partition: job.partition,
+      _id: { $ne: job._id },
+      state: { $in: ['pending', 'processing'] },
+      createdAt: { $lt: job.createdAt },
+    });
+    return Boolean(older);
+  }
+
   /** Mark a job as completed. */
   async complete(jobId) {
     await JobQueue.updateOne(
@@ -109,16 +176,17 @@ class JobQueueService {
   /**
    * Mark a job as failed. If `attempts < max_attempts` the job is requeued
    * with an exponential backoff. Otherwise it transitions to `failed`.
+   * An error may carry `retryAfterMs` (e.g. a rate-limit response) and
+   * `permanent: true` (no point retrying).
    */
   async fail(job, error) {
-    const errMsg = (error && error.message) || String(error);
-    const shouldRetry = job.attempts < job.max_attempts;
+    const errMsg = describeError(error);
+    const shouldRetry = !error?.permanent && job.attempts < job.max_attempts;
 
     if (shouldRetry) {
-      const delayMs = Math.min(
-        2000 * Math.pow(2, job.attempts),
-        30 * 60 * 1000
-      );
+      const delayMs = error?.retryAfterMs
+        ? error.retryAfterMs
+        : Math.min(2000 * Math.pow(2, job.attempts), 30 * 60 * 1000);
       await JobQueue.updateOne(
         { _id: job._id },
         {
@@ -153,6 +221,7 @@ class JobQueueService {
    * @param {number}   [opts.pollIntervalMs]
    * @param {number}   [opts.claimTtlMs]
    * @param {number}   [opts.concurrency]   - max jobs in-flight per process
+   * @param {boolean}  [opts.partitioned]   - run each partition's jobs in order
    */
   runWorker(queue, handler, opts = {}) {
     if (this.workers.has(queue)) {
@@ -164,6 +233,7 @@ class JobQueueService {
       pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
       claimTtlMs = DEFAULT_CLAIM_TTL_MS,
       concurrency = 1,
+      partitioned = false,
     } = opts;
 
     let stopped = false;
@@ -189,7 +259,7 @@ class JobQueueService {
 
           inFlight++;
           // Fire-and-track so concurrency > 1 can pipeline.
-          this._runOne(queue, job, handler).finally(() => {
+          this._runOne(queue, job, handler, { partitioned }).finally(() => {
             inFlight--;
           });
         }
@@ -223,14 +293,23 @@ class JobQueueService {
     return handle;
   }
 
-  async _runOne(queue, job, handler) {
+  async _runOne(queue, job, handler, { partitioned = false } = {}) {
     try {
-      await handler(job.payload, job);
+      if (partitioned && (await this.hasOlderInPartition(job))) {
+        await this.defer(job, PARTITION_DEFER_MS);
+        return;
+      }
+      const outcome = await handler(job.payload, job);
+      // A handler can ask to run again later without it counting as a failure.
+      if (outcome && outcome.defer) {
+        await this.defer(job, outcome.delayMs || 1000, { runAt: outcome.runAt || null });
+        return;
+      }
       await this.complete(job._id);
     } catch (err) {
       console.error(
         `[JobQueue:${queue}] job ${job._id} failed (attempt ${job.attempts}/${job.max_attempts}):`,
-        err.message
+        describeError(err)
       );
       await this.fail(job, err).catch(e =>
         console.error(`[JobQueue:${queue}] fail() error:`, e.message)
@@ -254,3 +333,4 @@ function sleep(ms) {
 }
 
 module.exports = new JobQueueService();
+module.exports.describeError = describeError;

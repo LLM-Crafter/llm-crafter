@@ -38,6 +38,10 @@ class ChannelTurnBufferService {
    */
   async bufferTurn(conversationId, turn, debounceMs) {
     const merge = () => PendingChannelTurn.findById(conversationId).then(existing => {
+      // A message delivered twice (webhook retry, job retry) is merged once
+      if (existing && turn.messageId && (existing.message_ids || []).includes(turn.messageId)) {
+        return true;
+      }
       const mergedContent = existing
         ? [existing.content, turn.content].filter(Boolean).join('\n')
         : turn.content || '';
@@ -55,6 +59,7 @@ class ChannelTurnBufferService {
           content: mergedContent,
           // A merged burst is stored as one message — keep the latest platform ID for it
           message_id: turn.messageId || existing?.message_id || null,
+          message_ids: [...(existing?.message_ids || []), ...(turn.messageId ? [turn.messageId] : [])],
           channel_metadata: turn.channelMetadata,
           stored_media: mergedMedia,
           options: turn.options || {},

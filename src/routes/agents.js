@@ -26,7 +26,7 @@ const createAgentValidation = [
     ),
   body('description').optional().isString(),
   body('type')
-    .isIn(['chatbot', 'task', 'workflow', 'api'])
+    .isIn(['chatbot', 'task', 'workflow', 'api', 'flow'])
     .withMessage('Invalid agent type'),
   body('system_prompt').notEmpty().withMessage('System prompt is required'),
   body('api_key').notEmpty().withMessage('API key is required'),

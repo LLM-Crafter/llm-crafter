@@ -38,6 +38,10 @@ const jobQueueSchema = new mongoose.Schema(
     last_error: { type: String, default: null },
     // Free-form context for observability (e.g. account_id, message_id)
     context: { type: mongoose.Schema.Types.Mixed, default: {} },
+    // Optional ordering key. Workers started with { partitioned: true } run the
+    // jobs of one partition strictly in creation order (e.g. all inbound
+    // messages from one sender), while different partitions run in parallel.
+    partition: { type: String, default: null },
   },
   { timestamps: true }
 );
@@ -50,6 +54,12 @@ jobQueueSchema.index({ queue: 1, state: 1, available_at: 1 });
 jobQueueSchema.index(
   { queue: 1, dedup_key: 1 },
   { unique: true, partialFilterExpression: { dedup_key: { $type: 'string' } } }
+);
+
+// Partition FIFO check: "is there an older unfinished job in my partition?"
+jobQueueSchema.index(
+  { queue: 1, partition: 1, state: 1, createdAt: 1 },
+  { partialFilterExpression: { partition: { $type: 'string' } } }
 );
 
 // Recovery query: find stale processing jobs.

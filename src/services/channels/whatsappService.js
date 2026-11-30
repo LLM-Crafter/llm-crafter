@@ -98,7 +98,7 @@ class WhatsAppService extends BaseChannelService {
   /**
    * Send message via Meta Cloud API
    */
-  async sendViaMetaAPI(to, message, options) {
+  async sendViaMetaAPI(to, message, options = {}) {
     const phoneNumberId = this.whatsappConfig.credentials.phone_number_id;
     const url = `https://graph.facebook.com/v25.0/${phoneNumberId}/messages`;
 
@@ -118,6 +118,7 @@ class WhatsAppService extends BaseChannelService {
           preview_url: true,
           body: message,
         },
+        ...this.callbackField(options),
       },
       {
         headers: {
@@ -148,7 +149,7 @@ class WhatsAppService extends BaseChannelService {
    * @param {Array} components - Optional template components with parameters
    *   e.g. [{ type: "body", parameters: [{ type: "text", text: "value" }] }]
    */
-  async sendTemplateViaMetaAPI(to, templateName, languageCode, components = []) {
+  async sendTemplateViaMetaAPI(to, templateName, languageCode, components = [], options = {}) {
     const phoneNumberId = this.whatsappConfig.credentials.phone_number_id;
     const url = `https://graph.facebook.com/v25.0/${phoneNumberId}/messages`;
 
@@ -170,6 +171,7 @@ class WhatsAppService extends BaseChannelService {
     if (components.length > 0) {
       payload.template.components = components;
     }
+    Object.assign(payload, this.callbackField(options));
 
     const response = await axios.post(url, payload, {
       headers: {
@@ -271,6 +273,10 @@ class WhatsAppService extends BaseChannelService {
     if (media.caption && ['image', 'video', 'document'].includes(media.type)) {
       payload[media.type].caption = media.caption;
     }
+    if (media.filename && media.type === 'document') {
+      payload.document.filename = media.filename;
+    }
+    Object.assign(payload, this.callbackField(options));
 
     const response = await axios.post(url, payload, {
       headers: {
@@ -367,7 +373,7 @@ class WhatsAppService extends BaseChannelService {
    */
   async sendRichCard(to, card, options = {}) {
     if (this.whatsappConfig.provider === 'meta') {
-      return this._sendRichCardMeta(to, card);
+      return this._sendRichCardMeta(to, card, options);
     } else if (this.whatsappConfig.provider === 'twilio') {
       return this._sendRichCardTwilio(to, card);
     }
@@ -378,11 +384,16 @@ class WhatsAppService extends BaseChannelService {
    * Send rich card via Meta Cloud API.
    * Dispatches to the correct interactive message type.
    */
-  async _sendRichCardMeta(to, card) {
+  async _sendRichCardMeta(to, card, options = {}) {
     if (card.type === 'list') {
-      return this._sendListMessageMeta(to, card);
+      return this._sendListMessageMeta(to, card, options);
     }
-    return this._sendCardMessageMeta(to, card);
+    return this._sendCardMessageMeta(to, card, options);
+  }
+
+  /** biz_opaque_callback_data: echoed back by Meta on the status webhooks of the message. */
+  callbackField(options = {}) {
+    return options.callbackData ? { biz_opaque_callback_data: String(options.callbackData).slice(0, 512) } : {};
   }
 
   /**
@@ -396,7 +407,7 @@ class WhatsAppService extends BaseChannelService {
    * - Both → cta_url first, then reply buttons as a second message
    * - Multiple URL actions → first as cta_url, rest as plain text links
    */
-  async _sendCardMessageMeta(to, card) {
+  async _sendCardMessageMeta(to, card, options = {}) {
     const phoneNumberId = this.whatsappConfig.credentials.phone_number_id;
     const url = `https://graph.facebook.com/v25.0/${phoneNumberId}/messages`;
     const accessToken = this.safeDecrypt(this.whatsappConfig.credentials.access_token);
@@ -518,6 +529,7 @@ class WhatsAppService extends BaseChannelService {
         to,
         type: 'interactive',
         interactive,
+        ...this.callbackField(options),
       };
 
       const res = await axios.post(url, payload, { headers });
@@ -568,7 +580,15 @@ class WhatsAppService extends BaseChannelService {
    *
    * Note: List messages do NOT support image headers — only text.
    */
-  async _sendListMessageMeta(to, card) {
+  async _sendListMessageMeta(to, card, options = {}) {
+    // Meta rejects lists with more than 10 rows in total (across sections)
+    const totalRows = (card.sections || []).reduce((n, s) => n + (s.rows || []).length, 0);
+    if (totalRows > 10) {
+      const error = new Error(`List messages allow at most 10 rows (got ${totalRows})`);
+      error.code = 'META_LIMIT_EXCEEDED';
+      error.permanent = true;
+      throw error;
+    }
     const phoneNumberId = this.whatsappConfig.credentials.phone_number_id;
     const url = `https://graph.facebook.com/v25.0/${phoneNumberId}/messages`;
     const accessToken = this.safeDecrypt(this.whatsappConfig.credentials.access_token);
@@ -607,6 +627,7 @@ class WhatsAppService extends BaseChannelService {
       to,
       type: 'interactive',
       interactive,
+      ...this.callbackField(options),
     };
 
     const res = await axios.post(url, payload, { headers });
@@ -619,6 +640,57 @@ class WhatsAppService extends BaseChannelService {
       type: 'interactive_list',
       provider: 'meta',
     };
+  }
+
+  /**
+   * Send a channel-neutral flow message (services/flow): text, media, buttons or list.
+   * Limits are checked first (metaLimits) so Meta never silently truncates a title.
+   * Buttons and lists go out through sendRichCard / _sendCardMessageMeta / _sendListMessageMeta.
+   * @param {string} to
+   * @param {Object} message
+   * @param {Object} [options] - { callbackData }
+   */
+  async sendFlowMessage(to, message, options = {}) {
+    const { assertMessage } = require('../flow/metaLimits');
+    assertMessage(message);
+    switch (message.type) {
+      case 'text':
+        return this.sendMessage(to, message.text, options);
+      case 'media':
+        return this.sendMediaMessage(
+          to,
+          { type: message.media_type || 'image', url: message.url, caption: message.caption, filename: message.filename },
+          options
+        );
+      case 'buttons':
+        return this.sendRichCard(
+          to,
+          {
+            type: 'card',
+            title: message.header,
+            body: message.body,
+            footer: message.footer,
+            image_url: message.image_url,
+            actions: message.buttons.map(b => ({ type: 'reply', label: b.title, payload: b.id })),
+          },
+          options
+        );
+      case 'list':
+        return this.sendRichCard(
+          to,
+          {
+            type: 'list',
+            title: message.header,
+            body: message.body,
+            footer: message.footer,
+            button_label: message.button_label,
+            sections: message.sections,
+          },
+          options
+        );
+      default:
+        throw new Error(`Unknown flow message type ${message.type}`);
+    }
   }
 
   /**
@@ -752,26 +824,14 @@ class WhatsAppService extends BaseChannelService {
     const message = value?.messages?.[0];
 
     if (!message) {
-      // Status updates (sent, delivered, read) have no messages field - ignore silently
+      // Status updates (sent, delivered, read, failed) of messages we sent, with Meta's
+      // pricing info. Stored per message for delivery tracking and statistics
+      // (deliveryStatusService). Failures are only reported here, after the send call
+      // succeeded — e.g. when Meta can't fetch a media link.
       const status = value?.statuses?.[0];
-      if (status?.status === 'failed') {
-        // Delivery failures are only reported here, after the send call succeeded — e.g.
-        // when Meta can't fetch a media link. Recorded on the message we sent.
-        return {
-          type: 'delivery_failed',
-          user_identifier: status.recipient_id,
-          message_id: status.id,
-          errors: (status.errors || []).map(error => ({
-            code: error.code,
-            title: error.title,
-            message: error.message,
-            details: error.error_data?.details,
-          })),
-        };
-      }
       if (status) {
         this.log(`Message status update: ${status.status}`, { messageId: status.id, recipient: status.recipient_id });
-        return null;
+        return this.normalizeMetaStatus(status);
       }
       throw new Error('Invalid Meta webhook format');
     }
@@ -788,6 +848,44 @@ class WhatsAppService extends BaseChannelService {
     const normalized = this.normalizeMessage(message);
     normalized.metaContact = change?.value?.contacts?.[0];
     return normalized;
+  }
+
+  /**
+   * Normalize a Cloud API status: sent / delivered / read / failed, with pricing
+   * (billable, category, pricing_model, type) and the conversation it was billed in.
+   */
+  normalizeMetaStatus(status) {
+    return {
+      type: 'status',
+      status: status.status,
+      user_identifier: status.recipient_id,
+      message_id: status.id,
+      timestamp: status.timestamp ? new Date(parseInt(status.timestamp, 10) * 1000) : new Date(),
+      callback_data: status.biz_opaque_callback_data || null,
+      pricing: status.pricing
+        ? {
+          billable: status.pricing.billable,
+          category: status.pricing.category,
+          pricing_model: status.pricing.pricing_model,
+          type: status.pricing.type || null,
+        }
+        : null,
+      conversation: status.conversation
+        ? {
+          id: status.conversation.id,
+          origin_type: status.conversation.origin?.type || null,
+          expiration_timestamp: status.conversation.expiration_timestamp
+            ? new Date(parseInt(status.conversation.expiration_timestamp, 10) * 1000)
+            : null,
+        }
+        : null,
+      errors: (status.errors || []).map(error => ({
+        code: error.code,
+        title: error.title,
+        message: error.message,
+        details: error.error_data?.details,
+      })),
+    };
   }
 
   /**
@@ -862,9 +960,10 @@ class WhatsAppService extends BaseChannelService {
     if (rawMessage.text?.body) {
       return rawMessage.text.body;
     }
-    // Handle button replies, interactive messages, etc.
-    if (rawMessage.button?.text) {
-      return rawMessage.button.text;
+    // Handle button replies, interactive messages, etc. The title is kept as the message
+    // text (for the inbox and LLM agents); the stable ID is in channel_metadata.whatsapp.reply.
+    if (rawMessage.button?.text || rawMessage.button?.payload) {
+      return rawMessage.button.text || rawMessage.button.payload;
     }
     if (rawMessage.interactive?.button_reply?.title) {
       return rawMessage.interactive.button_reply.title;
@@ -879,6 +978,36 @@ class WhatsAppService extends BaseChannelService {
     if (rawMessage.document?.caption) return rawMessage.document.caption;
 
     return '';
+  }
+
+  /**
+   * Interactive / button reply of an incoming message:
+   *   interactive.button_reply → { type: 'button_reply', id, title }
+   *   interactive.list_reply   → { type: 'list_reply', id, title, description }
+   *   button (template quick reply) → { type: 'template_button', id: payload, title: text }
+   * Twilio sends ButtonPayload / ButtonText.
+   * @returns {Object|null}
+   */
+  extractReply(rawMessage) {
+    const interactive = rawMessage.interactive;
+    if (interactive?.button_reply) {
+      return { type: 'button_reply', id: interactive.button_reply.id, title: interactive.button_reply.title };
+    }
+    if (interactive?.list_reply) {
+      return {
+        type: 'list_reply',
+        id: interactive.list_reply.id,
+        title: interactive.list_reply.title,
+        description: interactive.list_reply.description || null,
+      };
+    }
+    if (rawMessage.button) {
+      return { type: 'template_button', id: rawMessage.button.payload || rawMessage.button.text, title: rawMessage.button.text };
+    }
+    if (rawMessage.ButtonPayload || rawMessage.ButtonText) {
+      return { type: 'template_button', id: rawMessage.ButtonPayload || rawMessage.ButtonText, title: rawMessage.ButtonText || null };
+    }
+    return null;
   }
 
   /**
@@ -902,6 +1031,17 @@ class WhatsAppService extends BaseChannelService {
     // Meta format
     if (rawMessage.from) {
       metadata.whatsapp.wa_id = rawMessage.from;
+    }
+
+    // Taps on reply buttons, list rows and template quick replies carry a stable ID —
+    // flows and opt-out match on it, never on the (translatable, editable) title
+    const reply = this.extractReply(rawMessage);
+    if (reply) {
+      metadata.whatsapp.reply = reply;
+    }
+    // The message this one replies to (e.g. the template whose button was tapped)
+    if (rawMessage.context?.id) {
+      metadata.whatsapp.context_message_id = rawMessage.context.id;
     }
 
     // If we have contact info from Meta webhook

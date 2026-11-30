@@ -35,6 +35,12 @@ const organizationSchema = new mongoose.Schema(
       },
     ],
     // S3-compatible media storage configuration (per-organization)
+    // Campaign settings (external campaign API)
+    campaign_settings: {
+      // Rate card for the Meta cost estimate (services/statsService.costEstimate):
+      // { currency, default: { marketing, utility, authentication, service }, by_country: { '44': {...} } }
+      meta_rate_card: { type: mongoose.Schema.Types.Mixed, default: null },
+    },
     media_storage: {
       enabled: {
         type: Boolean,

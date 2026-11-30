@@ -17,6 +17,78 @@ const AgentExecution = require('../models/AgentExecution');
 const SessionToken = require('../models/SessionToken');
 
 class GdprService {
+  /**
+   * Delete the stored media of the conversations matching `filter`: MediaAssets
+   * (S3 or GridFS) and legacy S3 objects referenced only by message media keys.
+   * @returns {Promise<number>} files deleted
+   */
+  async deleteConversationMedia(orgId, filter, reason) {
+    const mediaAssetService = require('./mediaAssetService');
+    const mediaStorageService = require('./mediaStorageService');
+    const conversations = await Conversation.find(filter).select('_id messages.channel_info.media').lean();
+    if (conversations.length === 0) return 0;
+
+    let deleted = await mediaAssetService.deleteForConversations(conversations.map(c => c._id), reason);
+
+    // Media stored in S3 before MediaAssets existed: only the message knows the key
+    const legacyKeys = new Set();
+    for (const conversation of conversations) {
+      for (const message of conversation.messages || []) {
+        for (const item of message.channel_info?.media || []) {
+          if (item.stored && item.url && !item.file_id) legacyKeys.add(item.url);
+        }
+      }
+    }
+    for (const key of legacyKeys) {
+      try {
+        await mediaStorageService.deleteObject(orgId, key);
+        deleted++;
+      } catch (error) {
+        console.error(`[GDPR] Could not delete media ${key}:`, error.message);
+      }
+    }
+    return deleted;
+  }
+
+  /**
+   * Erase one campaign participant: conversations (and their media), documents,
+   * outbound records, events, then the participant itself.
+   * @returns {{ conversations, documents, media, events, recipients }}
+   */
+  async eraseParticipant(participant) {
+    const Participant = require('../models/Participant');
+    const ParticipantDocument = require('../models/ParticipantDocument');
+    const OutboundRecipient = require('../models/OutboundRecipient');
+    const MessageDelivery = require('../models/MessageDelivery');
+    const MediaAsset = require('../models/MediaAsset');
+    const Event = require('../models/Event');
+    const mediaAssetService = require('./mediaAssetService');
+
+    const conversationFilter = { participant: participant._id };
+    // Events first: the media.deleted events emitted below must survive until delivered
+    const events = await Event.deleteMany({ participant: participant._id });
+    let media = await this.deleteConversationMedia(participant.organization, conversationFilter, 'gdpr_erasure');
+    // Media not tied to a conversation any more
+    for (const asset of await MediaAsset.find({ participant: participant._id, deleted_at: null })) {
+      if (await mediaAssetService.deleteAsset(asset, 'gdpr_erasure').catch(() => false)) media++;
+    }
+    const [conversations, documents, recipients, deliveries] = await Promise.all([
+      Conversation.deleteMany(conversationFilter),
+      ParticipantDocument.deleteMany({ participant: participant._id }),
+      OutboundRecipient.deleteMany({ participant: participant._id }),
+      MessageDelivery.deleteMany({ participant: participant._id }),
+    ]);
+    await Participant.deleteOne({ _id: participant._id });
+    return {
+      conversations: conversations.deletedCount,
+      documents: documents.deletedCount,
+      media,
+      events: events.deletedCount,
+      recipients: recipients.deletedCount,
+      deliveries: deliveries.deletedCount,
+    };
+  }
+
   // ─── Retention ────────────────────────────────────────────────────────────
 
   /**
@@ -31,26 +103,32 @@ class GdprService {
     if (!days || days < 1) return { conversations: 0, executions: 0 };
 
     const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    const conversationFilter = {
+      agent: agent._id,
+      // Handle both field names: 'created_at' (current schema) and 'createdAt' (legacy documents)
+      $or: [
+        { created_at: { $lt: cutoff } },
+        { createdAt: { $lt: cutoff } },
+      ],
+    };
+
+    // Delete the conversations' stored media first: once the conversations are gone
+    // nothing references the files any more and they would stay in S3/GridFS forever.
+    const mediaDeleted = await this.deleteConversationMedia(agent.organization, conversationFilter, 'gdpr_retention');
 
     const [convResult, execResult] = await Promise.all([
-      Conversation.deleteMany({
-        agent: agent._id,
-        // Handle both field names: 'created_at' (current schema) and 'createdAt' (legacy documents)
-        $or: [
-          { created_at: { $lt: cutoff } },
-          { createdAt: { $lt: cutoff } },
-        ],
-      }),
+      Conversation.deleteMany(conversationFilter),
       AgentExecution.deleteMany({
         agent: agent._id,
         createdAt: { $lt: cutoff },
       }),
     ]);
-    console.log(`[GDPR] Retention for agent ${agent._id}: deleted ${convResult.deletedCount} conversation(s), ${execResult.deletedCount} execution(s).`);
+    console.log(`[GDPR] Retention for agent ${agent._id}: deleted ${convResult.deletedCount} conversation(s), ${execResult.deletedCount} execution(s), ${mediaDeleted} media file(s).`);
 
     return {
       conversations: convResult.deletedCount,
       executions: execResult.deletedCount,
+      media: mediaDeleted,
     };
   }
 
@@ -63,7 +141,7 @@ class GdprService {
   async runRetention() {
     const agents = await Agent.find({
       'gdpr.retention_days': { $ne: null, $exists: true, $gt: 0 },
-    }).select('_id gdpr');
+    }).select('_id gdpr organization');
 
     if (agents.length === 0) {
       console.log('[GDPR] Retention run: no agents with retention policy configured.');
@@ -111,11 +189,10 @@ class GdprService {
     const agents = await Agent.find({ organization: orgId }).select('_id');
     const agentIds = agents.map(a => a._id);
 
-    // 1. Delete conversations
-    const convResult = await Conversation.deleteMany({
-      agent: { $in: agentIds },
-      user_identifier: userIdentifier,
-    });
+    // 1. Delete conversations (and their stored media first)
+    const conversationFilter = { agent: { $in: agentIds }, user_identifier: userIdentifier };
+    await this.deleteConversationMedia(orgId, conversationFilter, 'gdpr_erasure');
+    const convResult = await Conversation.deleteMany(conversationFilter);
 
     // 2. Anonymise executions — preserve stats, remove identity
     const execResult = await AgentExecution.updateMany(

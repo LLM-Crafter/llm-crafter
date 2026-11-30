@@ -1,10 +1,10 @@
 /**
  * Media Storage Service
- * Downloads media from channel providers and uploads to the organization's S3 bucket.
- * If the organization has no S3 config, media references are kept but not persisted.
+ * Downloads media from channel providers and stores it: in the organization's S3
+ * bucket when configured, otherwise in MongoDB GridFS (see mediaAssetService).
  */
 
-const { S3Client, PutObjectCommand, GetObjectCommand } = require('@aws-sdk/client-s3');
+const { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
 const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 const { v4: uuidv4 } = require('uuid');
 const path = require('path');
@@ -159,43 +159,56 @@ class MediaStorageService {
   }
 
   /**
-   * Download media from a WhatsApp provider and upload to S3.
+   * Download media from a channel provider and store it, so it is never lost:
+   * in the organization's S3 bucket when configured, otherwise in MongoDB GridFS.
+   * Every item gets a MediaAsset (returned as `file_id`), and the provider media
+   * ID is always kept, so even a failed download can be fetched again later.
    *
    * @param {Object} params
    * @param {string} params.orgId           - Organization ID
+   * @param {string} [params.projectId]     - Project ID
    * @param {string} params.agentId         - Agent ID
    * @param {string} params.conversationId  - Conversation ID
+   * @param {string} [params.participantId] - Participant ID
    * @param {Array}  params.mediaItems      - Normalized media array from channel service
-   * @param {Object} params.channelService  - The WhatsApp channel service instance (for credentials)
+   * @param {Object} params.channelService  - The channel service instance (for credentials)
    * @param {string} params.channel         - Channel name (e.g. 'whatsapp')
-   * @returns {Promise<Array>} - Array of stored media objects with S3 keys, or original items if no S3
+   * @returns {Promise<Array>} - Stored media objects
    */
-  async processAndStore({ orgId, agentId, conversationId, mediaItems, channelService, channel }) {
+  async processAndStore({ orgId, projectId = null, agentId, conversationId, participantId = null, mediaItems, channelService, channel }) {
     if (!mediaItems || mediaItems.length === 0) return [];
+    const mediaAssetService = require('./mediaAssetService');
 
     // Load org's media storage config
     const org = await Organization.findById(orgId).select('media_storage').lean();
     const mediaStorage = org?.media_storage;
+    const useS3 = Boolean(mediaStorage?.enabled && mediaStorage?.credentials?.bucket);
 
-    if (!mediaStorage?.enabled || !mediaStorage?.credentials?.bucket) {
-      console.log(`[MediaStorage] No S3 config for org ${orgId} — skipping upload`);
-      // Return the items as-is (URL will be the provider's temporary URL/ID)
-      return mediaItems.map(item => ({
+    const allowedTypes = useS3 ? mediaStorage.allowed_mime_types || [] : [];
+    const maxSizeBytes = useS3 ? (mediaStorage.max_file_size_mb || 10) * 1024 * 1024 : null;
+    const assetCtx = { orgId, projectId, agentId, conversationId, participantId, channel };
+    const results = [];
+
+    const unstored = async (item, error, extra = {}) => {
+      let asset = null;
+      try {
+        asset = await mediaAssetService.recordUnstoredAsset({ ...assetCtx, item, error });
+      } catch (assetErr) {
+        console.error('[MediaStorage] Could not record media reference:', assetErr.message);
+      }
+      return {
+        file_id: asset ? asset._id : undefined,
         type: item.type,
-        url: null, // Not stored — provider URL is ephemeral
+        url: null,
         mime_type: item.mime_type,
-        file_size: item.file_size || null,
+        file_size: extra.file_size ?? item.file_size ?? null,
         filename: item.filename || null,
         stored: false,
-      }));
-    }
-
-    // Validate file types
-    const allowedTypes = mediaStorage.allowed_mime_types || [];
-    const maxSizeBytes = (mediaStorage.max_file_size_mb || 10) * 1024 * 1024;
-
-    const client = this._getClient(mediaStorage);
-    const results = [];
+        storage: 'none',
+        provider_media_id: item.url || null,
+        error,
+      };
+    };
 
     for (const item of mediaItems) {
       try {
@@ -205,84 +218,75 @@ class MediaStorageService {
 
         if (!mediaBuffer) {
           console.warn(`[MediaStorage] Failed to download media from provider`);
-          results.push({
-            type: item.type,
-            url: null,
-            mime_type: item.mime_type,
-            file_size: item.file_size || null,
-            filename: item.filename || null,
-            stored: false,
-            error: 'download_failed',
-          });
+          results.push(await unstored(item, 'download_failed'));
           continue;
         }
 
-        // Validate MIME type
         if (allowedTypes.length > 0 && !this._isMimeAllowed(item.mime_type, allowedTypes)) {
           console.warn(`[MediaStorage] MIME type ${item.mime_type} not allowed for org ${orgId}`);
-          results.push({
-            type: item.type,
-            url: null,
-            mime_type: item.mime_type,
-            file_size: item.file_size || null,
-            filename: item.filename || null,
-            stored: false,
-            error: 'mime_type_not_allowed',
-          });
+          results.push(await unstored(item, 'mime_type_not_allowed'));
           continue;
         }
 
-        // Validate file size
-        if (mediaBuffer.length > maxSizeBytes) {
+        if (maxSizeBytes && mediaBuffer.length > maxSizeBytes) {
           console.warn(`[MediaStorage] File too large: ${mediaBuffer.length} bytes (max ${maxSizeBytes})`);
-          results.push({
-            type: item.type,
-            url: null,
-            mime_type: item.mime_type,
-            file_size: mediaBuffer.length,
-            filename: item.filename || null,
-            stored: false,
-            error: 'file_too_large',
-          });
+          results.push(await unstored(item, 'file_too_large', { file_size: mediaBuffer.length }));
           continue;
         }
 
-        // Upload to S3
         const filename = this._generateFilename(item);
-        const key = this._buildKey(mediaStorage, orgId, agentId, conversationId, filename);
+        let asset;
+        let url = null;
 
-        await client.send(new PutObjectCommand({
-          Bucket: mediaStorage.credentials.bucket,
-          Key: key,
-          Body: mediaBuffer,
-          ContentType: item.mime_type,
-        }));
-
-        console.log(`[MediaStorage] Uploaded ${key} to S3 (${mediaBuffer.length} bytes)`);
+        if (useS3) {
+          const key = this._buildKey(mediaStorage, orgId, agentId, conversationId, filename);
+          await this._getClient(mediaStorage).send(new PutObjectCommand({
+            Bucket: mediaStorage.credentials.bucket,
+            Key: key,
+            Body: mediaBuffer,
+            ContentType: item.mime_type,
+          }));
+          console.log(`[MediaStorage] Uploaded ${key} to S3 (${mediaBuffer.length} bytes)`);
+          asset = await mediaAssetService.recordS3Asset({ ...assetCtx, item, buffer: mediaBuffer, key, filename });
+          url = key; // S3 key — we generate presigned URLs on read
+        } else {
+          asset = await mediaAssetService.storeInGridfs({ ...assetCtx, item, buffer: mediaBuffer, filename });
+          console.log(`[MediaStorage] Stored ${filename} in GridFS (${mediaBuffer.length} bytes)`);
+        }
 
         results.push({
+          file_id: asset._id,
           type: item.type,
-          url: key, // S3 key — we generate presigned URLs on read
+          url,
           mime_type: item.mime_type,
           file_size: mediaBuffer.length,
-          filename: filename,
+          filename,
           stored: true,
+          storage: asset.storage,
+          provider_media_id: item.url || null,
         });
       } catch (err) {
         console.error(`[MediaStorage] Error processing media item:`, err.message);
-        results.push({
-          type: item.type,
-          url: null,
-          mime_type: item.mime_type,
-          file_size: item.file_size || null,
-          filename: item.filename || null,
-          stored: false,
-          error: err.message,
-        });
+        results.push(await unstored(item, err.code || err.message));
       }
     }
 
     return results;
+  }
+
+  /**
+   * Delete an object from the organization's S3 bucket. Missing objects are not an error.
+   */
+  async deleteObject(orgId, s3Key) {
+    const org = await Organization.findById(orgId).select('media_storage').lean();
+    const mediaStorage = org?.media_storage;
+    if (!mediaStorage?.enabled || !mediaStorage?.credentials?.bucket) {
+      throw new Error('Media storage is not configured for this organization');
+    }
+    await this._getClient(mediaStorage).send(new DeleteObjectCommand({
+      Bucket: mediaStorage.credentials.bucket,
+      Key: s3Key,
+    }));
   }
 
   /**

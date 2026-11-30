@@ -165,6 +165,23 @@ Automatically generate follow-up question suggestions after each AI reply.
 
 ---
 
+### `opt_out`
+
+Opt-out keywords on messaging channels such as WhatsApp. **Off by default for these agents** (on by default only for flow agents), so a user typing "stop" isn't opted out unless you enable it. Only the keys you send change.
+
+| Field                          | Type             | Default                                              | Description                                                              |
+| ------------------------------ | ---------------- | ---------------------------------------------------- | ------------------------------------------------------------------------ |
+| `enabled`                      | boolean          | `false`                                              | Handle opt-out keywords and payloads on every inbound message             |
+| `keywords`                     | string[]         | `STOP`, `UNSUBSCRIBE`, `PARAR`, `CANCELAR`, `SAIR`, `BAJA` | Whole-message keywords (case, accents and punctuation ignored)      |
+| `payloads`                     | string[]         | `opt_out`, `OPT_OUT`, `STOP`                          | Template quick-reply payloads that opt out                                |
+| `confirmation_message`         | string \| object | built-in (en/fr/pt/es)                               | A string, or texts per locale                                             |
+| `opt_in_keywords`              | string[]         | none                                                 | Keywords that undo an opt-out                                             |
+| `opt_in_confirmation_message`  | string \| object | built-in (en/fr/pt/es)                               |                                                                          |
+
+See [Opt-out](../external-campaign-api.md#opt-out) for the full behaviour.
+
+---
+
 ### `procedures`
 
 Deterministic multi-step flows (e.g. a refund request) the chatbot follows once a matching situation is detected. `PUT` replaces the entire array. See [Procedures](/features/procedures) for the full schema, matching/enforcement behavior, and an example.

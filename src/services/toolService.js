@@ -1,4 +1,5 @@
 const Tool = require('../models/Tool');
+const { decryptAuth } = require('../utils/toolSecrets');
 const OpenAIService = require('./openaiService');
 const ragService = require('./ragService');
 const InternetSearchService = require('./internetSearchService');
@@ -891,6 +892,10 @@ class ToolService {
 
     let finalUrl;
     const authHeaders = {};
+    // TLS certificates are always verified. The only exception is an explicit,
+    // per-endpoint (or per-tool) `allow_insecure_tls: true`, e.g. for an internal
+    // service with a self-signed certificate. See docs/security.
+    let allowInsecureTls = config.allow_insecure_tls === true;
 
     if (endpoint_name) {
       // New endpoint-based format
@@ -901,6 +906,7 @@ class ToolService {
       }
 
       const endpointConfig = config.endpoints[endpoint_name];
+      if (endpointConfig.allow_insecure_tls === true) allowInsecureTls = true;
 
       if (!endpointConfig.base_url || !endpointConfig.path) {
         throw new Error(
@@ -924,8 +930,9 @@ class ToolService {
         finalUrl.searchParams.append(key, value);
       }
 
-      // Handle authentication - prioritize endpoint-level auth over global auth
-      const authConfig = endpointConfig.authentication || config.authentication;
+      // Handle authentication - prioritize endpoint-level auth over global auth.
+      // Secrets are stored encrypted (utils/toolSecrets.js) and decrypted only here.
+      const authConfig = decryptAuth(endpointConfig.authentication || config.authentication);
 
       if (authConfig) {
         switch (authConfig.type) {
@@ -987,9 +994,11 @@ class ToolService {
         method: method.toUpperCase(),
         headers: finalHeaders,
         timeout,
-        // Trust self-signed certificates (useful for localhost/development)
-        rejectUnauthorized: false,
+        rejectUnauthorized: !allowInsecureTls,
       };
+      if (allowInsecureTls && isHttps) {
+        console.warn(`[api_caller] TLS verification disabled for ${finalUrl.hostname} (allow_insecure_tls)`);
+      }
 
       // Add body if present
       let requestBody = null;

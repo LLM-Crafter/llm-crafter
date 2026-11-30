@@ -46,16 +46,7 @@ const createApiKey = async (req, res) => {
     }
 
     // Validate scopes
-    const validScopes = [
-      'prompts:execute',
-      'agents:read',
-      'agents:execute',
-      'agents:chat',
-      'projects:read',
-      'statistics:read',
-      'handoffs:manage',
-      'conversations:annotate',
-    ];
+    const validScopes = UserApiKey.API_KEY_SCOPES;
 
     const invalidScopes = scopes.filter(scope => !validScopes.includes(scope));
     if (invalidScopes.length > 0) {
@@ -224,16 +215,7 @@ const updateApiKey = async (req, res) => {
 
     // Validate scopes if provided
     if (scopes) {
-      const validScopes = [
-        'prompts:execute',
-        'agents:read',
-        'agents:execute',
-        'agents:chat',
-        'projects:read',
-        'statistics:read',
-        'handoffs:manage',
-        'conversations:annotate',
-      ];
+      const validScopes = UserApiKey.API_KEY_SCOPES;
 
       const invalidScopes = scopes.filter(
         scope => !validScopes.includes(scope)
