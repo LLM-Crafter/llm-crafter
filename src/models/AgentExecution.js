@@ -14,7 +14,7 @@ const agentExecutionSchema = new mongoose.Schema(
     },
     type: {
       type: String,
-      enum: ['task', 'workflow', 'api'],
+      enum: ['task', 'workflow', 'api', 'flow'],
       required: true,
     },
     input: {

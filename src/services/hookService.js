@@ -5,11 +5,10 @@ const crypto = require('crypto');
 const Agent = require('../models/Agent');
 const Conversation = require('../models/Conversation');
 
+const INACTIVITY_QUEUE = 'hook_inactivity';
+const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 class HookService {
-  constructor() {
-    // In-memory inactivity timers: Map<conversationId, Map<hookName, timeoutId>>
-    this._inactivityTimers = new Map();
-  }
   /**
    * Execute all matching hooks for an agent on a given event.
    *
@@ -81,7 +80,7 @@ class HookService {
     }
 
     // Inactivity hooks are never triggered directly by a message —
-    // they are scheduled via scheduleInactivityHooks() and fire from a timer.
+    // they are scheduled via scheduleInactivityHooks() and fire from a durable job.
     if (hook.trigger === 'inactivity') {
       return false;
     }
@@ -627,75 +626,80 @@ class HookService {
   // ---------------------------------------------------------------------------
 
   /**
-   * Schedule (or reset) inactivity timers for all enabled inactivity hooks
-   * on an agent/conversation pair.
+   * Schedule (or reset) the inactivity hooks of a conversation.
    *
-   * Called on every message. Each call clears any existing timer for that
-   * conversation+hook and starts a fresh countdown.
+   * Called on every user message. Each hook gets one durable job on the Mongo job
+   * queue (`hook_inactivity`), due `inactivity_seconds` from now; scheduling again
+   * supersedes the pending job, which resets the countdown. Jobs survive restarts
+   * and run on whichever instance claims them — no in-process timers.
    *
-   * @param {Object} agent        – populated Agent document (with api_key.provider)
+   * Never throws (callers don't await it).
+   *
+   * @param {Object} agent        – Agent document
    * @param {Object} conversation – Conversation document
    */
-  scheduleInactivityHooks(agent, conversation) {
-    const hooks = (agent.hooks || []).filter(
-      h => h.enabled && h.trigger === 'inactivity'
-    );
-    if (hooks.length === 0) return;
+  async scheduleInactivityHooks(agent, conversation) {
+    try {
+      const hooks = (agent.hooks || []).filter(h => h.enabled && h.trigger === 'inactivity');
+      if (hooks.length === 0) return;
+      const jobQueue = require('./jobQueueService');
+      const JobQueue = require('../models/JobQueue');
+      const convId = String(conversation._id);
 
-    const convId = String(conversation._id);
-
-    if (!this._inactivityTimers.has(convId)) {
-      this._inactivityTimers.set(convId, new Map());
-    }
-    const convTimers = this._inactivityTimers.get(convId);
-
-    for (const hook of hooks) {
-      // Clear existing timer for this hook (resets the clock)
-      if (convTimers.has(hook.name)) {
-        clearTimeout(convTimers.get(hook.name));
+      for (const hook of hooks) {
+        const partition = `inactivity:${convId}:${hook.name}`;
+        // Supersede the pending countdown (resets the clock)
+        await JobQueue.updateMany(
+          { queue: INACTIVITY_QUEUE, partition, state: 'pending' },
+          { $set: { state: 'done', completed_at: new Date(), last_error: 'superseded' } }
+        );
+        const delayMs = (hook.inactivity_seconds || 60) * 1000;
+        await jobQueue.enqueue(
+          INACTIVITY_QUEUE,
+          { agent_id: String(agent._id), conversation_id: convId, hook_name: hook.name },
+          { delayMs, partition, maxAttempts: 3, context: { conversation_id: convId } }
+        );
+        console.log(
+          `[Hook] Scheduled inactivity hook "${hook.name}" for conversation ${convId} in ${hook.inactivity_seconds || 60}s`
+        );
       }
-
-      const delayMs = (hook.inactivity_seconds || 60) * 1000;
-
-      const timerId = setTimeout(() => {
-        // Clean up the timer reference
-        convTimers.delete(hook.name);
-        if (convTimers.size === 0) {
-          this._inactivityTimers.delete(convId);
-        }
-
-        // Fire the hook (re-fetch fresh data from DB)
-        this._fireInactivityHook(hook, agent._id, convId).catch(err => {
-          console.error(
-            `[Hook] Inactivity hook "${hook.name}" failed:`,
-            err.message
-          );
-        });
-      }, delayMs);
-
-      convTimers.set(hook.name, timerId);
-      console.log(
-        `[Hook] Scheduled inactivity hook "${hook.name}" for conversation ${convId} in ${hook.inactivity_seconds || 60}s`
-      );
+    } catch (err) {
+      console.error('[Hook] Failed to schedule inactivity hooks (non-fatal):', err.message);
     }
   }
 
   /**
-   * Clear all inactivity timers for a conversation.
-   * Call when a conversation ends or is deleted.
-   *
+   * Cancel the pending inactivity hooks of a conversation (e.g. when it ends or is deleted).
    * @param {string} conversationId
    */
-  clearInactivityTimers(conversationId) {
-    const convId = String(conversationId);
-    const convTimers = this._inactivityTimers.get(convId);
-    if (!convTimers) return;
-
-    for (const [hookName, timerId] of convTimers) {
-      clearTimeout(timerId);
-      console.log(`[Hook] Cleared inactivity timer "${hookName}" for conversation ${convId}`);
+  async clearInactivityTimers(conversationId) {
+    try {
+      const JobQueue = require('../models/JobQueue');
+      const prefix = `inactivity:${String(conversationId)}:`;
+      await JobQueue.updateMany(
+        { queue: INACTIVITY_QUEUE, state: 'pending', partition: { $regex: `^${escapeRegex(prefix)}` } },
+        { $set: { state: 'done', completed_at: new Date(), last_error: 'cleared' } }
+      );
+    } catch (err) {
+      console.error('[Hook] Failed to clear inactivity hooks (non-fatal):', err.message);
     }
-    this._inactivityTimers.delete(convId);
+  }
+
+  /** Job handler for `hook_inactivity`: looks the hook up again and fires it. */
+  async runInactivityJob(payload) {
+    const agent = await Agent.findById(payload.agent_id).select('hooks').lean();
+    const hook = (agent?.hooks || []).find(
+      h => h.name === payload.hook_name && h.enabled && h.trigger === 'inactivity'
+    );
+    if (!hook) return; // removed or disabled since it was scheduled
+    await this._fireInactivityHook(hook, payload.agent_id, payload.conversation_id);
+  }
+
+  startInactivityWorker() {
+    const jobQueue = require('./jobQueueService');
+    return jobQueue.runWorker(INACTIVITY_QUEUE, payload => this.runInactivityJob(payload), {
+      concurrency: parseInt(process.env.HOOK_INACTIVITY_CONCURRENCY, 10) || 2,
+    });
   }
 
   /**

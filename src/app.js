@@ -26,6 +26,7 @@ const toolRoutes = require('./routes/tools');
 const statisticsRoutes = require('./routes/statistics');
 const sessionRoutes = require('./routes/sessions');
 const externalRoutes = require('./routes/external');
+const campaignApiRoutes = require('./routes/campaignApi');
 const vectorDatabaseRoutes = require('./routes/vectorDatabases');
 const handoffRoutes = require('./routes/handoff');
 const channelRoutes = require('./routes/channels');
@@ -57,13 +58,22 @@ app.use(
     },
   })
 );
-app.use(express.json({ limit: '50mb' }));
+// Keep the exact bytes of signed request bodies: webhook signatures (Meta's
+// X-Hub-Signature-256, Crafter's own X-Crafter-Signature) are computed over the
+// raw body, and re-serialising the parsed JSON does not reproduce it. Only the
+// signed endpoints need it (channel webhooks, connector triggers).
+const SIGNED_PATHS = /\/channels\/webhooks\/|\/external\/connectors\/[^/]+\/trigger$/;
+const captureRawBody = (req, _res, buf) => {
+  if (buf && buf.length && SIGNED_PATHS.test((req.originalUrl || '').split('?')[0])) {
+    req.rawBody = Buffer.from(buf);
+  }
+};
+app.use(express.json({ limit: '50mb', verify: captureRawBody }));
 // Initialize Passport middleware
 app.use(passport.initialize());
 app.use(passport.session());
 
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(express.urlencoded({ extended: true, verify: captureRawBody }));
 
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/organizations', organizationRoutes);
@@ -73,6 +83,8 @@ app.use('/api/v1/proxy', proxyRoutes);
 app.use('/api/v1/tools', toolRoutes);
 app.use('/api/v1/sessions', sessionRoutes);
 app.use('/api/v1/external', externalRoutes);
+// Campaign configuration API: flows, connectors, participants, outbound, events, stats
+app.use('/api/v1/external', campaignApiRoutes);
 app.use('/api/v1', vectorDatabaseRoutes);
 app.use('/api/v1/handoffs', handoffRoutes);
 app.use('/api/v1/external', externalOperatorRoutes);
@@ -95,8 +107,10 @@ conversationRouter.get(
 );
 app.use('/api/v1', conversationRouter);
 
-// Connect to database
-connectDB();
+// Connect to database, then run the idempotent data migrations
+connectDB()
+  .then(() => require('./services/startupMigrations').runStartupMigrations())
+  .catch(err => console.error('Startup migrations failed:', err.message));
 
 // Initialize system tools
 initializeSystemTools().catch(console.error);
@@ -124,6 +138,10 @@ try {
 if (process.env.CHANNEL_TURN_SCHEDULER_ENABLED !== 'false') {
   require('./services/channelOrchestrator').startTurnScheduler();
 }
+
+// Durable job-queue workers: inbound channel webhooks, flows, events, outbound sends,
+// connector triggers, template webhooks, media cleanup (see services/workers.js).
+require('./services/workers').startAll();
 
 
 // ─── GDPR Retention Cron ─────────────────────────────────────────────────────

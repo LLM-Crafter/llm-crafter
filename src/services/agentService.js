@@ -84,7 +84,9 @@ class AgentService {
       throw new Error('Agent not found');
     }
 
-    if (agent.type !== 'chatbot') {
+    // Flow agents share the chatbot entry points (channels, API, dashboard) and are
+    // routed to the flow engine below, once the is_active / human checks have run
+    if (agent.type !== 'chatbot' && agent.type !== 'flow') {
       throw new Error('Agent is not a chatbot type');
     }
 
@@ -185,6 +187,12 @@ class AgentService {
         },
         tools_used: [],
       };
+    }
+
+    // Flow agents: the deterministic flow engine handles the turn (it stores the user
+    // message itself, atomically with the flow state — see services/flow/flowRuntime.js)
+    if (agent.type === 'flow') {
+      return this.executeFlowTurn(agent, conversation, userMessage, dynamicContext);
     }
 
     // Update dynamic context if provided
@@ -358,7 +366,9 @@ class AgentService {
       throw new Error('Agent not found');
     }
 
-    if (agent.type !== 'chatbot') {
+    // Flow agents share the chatbot entry points (channels, API, dashboard) and are
+    // routed to the flow engine below, once the is_active / human checks have run
+    if (agent.type !== 'chatbot' && agent.type !== 'flow') {
       throw new Error('Agent is not a chatbot type');
     }
 
@@ -460,6 +470,13 @@ class AgentService {
         },
         tools_used: [],
       };
+    }
+
+    // Flow agents: one non-streamed reply (flow messages are short and structured)
+    if (agent.type === 'flow') {
+      const result = await this.executeFlowTurn(agent, conversation, userMessage, dynamicContext);
+      if (streamCallback && result.response) streamCallback(result.response);
+      return result;
     }
 
     // Update dynamic context if provided
@@ -748,6 +765,23 @@ class AgentService {
   /**
    * Core agent reasoning engine
    */
+  /**
+   * One turn of a flow agent (type 'flow'): runs the flow engine and fires the
+   * agent's message hooks like a chatbot turn does. The result has the chatbot
+   * response shape plus `flow_messages` (structured buttons/lists) and `flow`.
+   */
+  async executeFlowTurn(agent, conversation, userMessage, dynamicContext = {}) {
+    const flowRuntime = require('./flow/flowRuntime');
+    const result = await flowRuntime.handleChatTurn({ agent, conversation, userMessage, dynamicContext });
+    if (!result.duplicate) {
+      hookService.executeHooks(agent, conversation, userMessage, 'user', 'message').catch(err => {
+        console.error('[Hook] message hook error:', err.message);
+      });
+      hookService.scheduleInactivityHooks(agent, conversation);
+    }
+    return result;
+  }
+
   async executeAgentReasoning(agent, conversation, dynamicContext = {}, cancellationToken = null, contextOptions = {}) {
     const decriptedApiKey = agent.api_key.getDecryptedKey();
     const openai = new OpenAIService(

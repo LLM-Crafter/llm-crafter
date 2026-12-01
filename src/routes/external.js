@@ -11,6 +11,11 @@ const {
   flexibleSessionAuth,
 } = require('../middleware/sessionAuth');
 const validate = require('../middleware/validate');
+const {
+  requireTenant,
+  requireScopedConversation,
+  requireScopedAgent,
+} = require('../middleware/tenantScope');
 const { proxyLimiter, generalLimiter } = require('../middleware/rateLimiting');
 
 // Validation middleware
@@ -58,16 +63,10 @@ const agentTaskValidation = [
     .withMessage('Context must be an object'),
 ];
 
-// Middleware to validate project access for API keys
-const validateProjectAccess = (req, res, next) => {
-  if (req.apiKey && !req.apiKey.canAccessProject(req.params.projectId)) {
-    return res.status(403).json({
-      error: 'Access denied to this project',
-      code: 'PROJECT_ACCESS_DENIED',
-    });
-  }
-  next();
-};
+// Org/project of the URL must be the API key's (see middleware/tenantScope.js)
+const validateProjectAccess = requireTenant();
+const scopedConversation = requireScopedConversation();
+const scopedAgent = requireScopedAgent();
 
 // ===== PROMPT EXECUTION ROUTES =====
 
@@ -140,6 +139,7 @@ router.post(
   proxyLimiter, // Rate limit: 60 requests per minute (more restrictive)
   apiKeyAuth(['agents:chat']),
   validateProjectAccess,
+  scopedAgent,
   agentChatValidation,
   validate,
   agentController.executeChatbotAgentWithApiKey
@@ -151,6 +151,7 @@ router.get(
   generalLimiter, // Rate limit: 100 requests per 15 minutes
   apiKeyAuth(['agents:read']),
   validateProjectAccess,
+  scopedAgent,
   agentController.getAgentForApiKey
 );
 
@@ -189,6 +190,7 @@ router.get(
   '/organizations/:orgId/projects',
   generalLimiter, // Rate limit: 100 requests per 15 minutes
   apiKeyAuth(['projects:read']),
+  validateProjectAccess,
   async (req, res) => {
     try {
       const Project = require('../models/Project');
@@ -231,6 +233,7 @@ router.get(
   generalLimiter, // Rate limit: 100 requests per 15 minutes
   apiKeyAuth(['agents:chat']),
   validateProjectAccess,
+  scopedConversation,
   handoffController.getLatestMessages
 );
 
@@ -277,6 +280,7 @@ router.post(
   generalLimiter,
   apiKeyAuth(['handoffs:manage']),
   validateProjectAccess,
+  scopedConversation,
   handoffController.takeoverConversation
 );
 
@@ -286,6 +290,7 @@ router.post(
   generalLimiter,
   apiKeyAuth(['handoffs:manage']),
   validateProjectAccess,
+  scopedConversation,
   handoffController.sendHumanMessage
 );
 
@@ -295,6 +300,7 @@ router.post(
   generalLimiter,
   apiKeyAuth(['handoffs:manage']),
   validateProjectAccess,
+  scopedConversation,
   handoffController.handBackToAgent
 );
 
@@ -324,6 +330,7 @@ router.patch(
   generalLimiter,
   apiKeyAuth(['conversations:annotate']),
   validateProjectAccess,
+  scopedConversation,
   handoffController.updateConversationMetadata
 );
 
@@ -333,6 +340,7 @@ router.get(
   generalLimiter,
   apiKeyAuth(['handoffs:manage']),
   validateProjectAccess,
+  scopedConversation,
   handoffController.getConversationDetails
 );
 
@@ -341,6 +349,7 @@ router.get(
   '/organizations/:orgId/projects/:projectId/conversations/:conversationId/stream',
   apiKeyAuth(['handoffs:manage']),
   validateProjectAccess,
+  scopedConversation,
   handoffController.streamConversation
 );
 

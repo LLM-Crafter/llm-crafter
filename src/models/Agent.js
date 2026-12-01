@@ -18,7 +18,7 @@ const agentSchema = new mongoose.Schema(
     },
     type: {
       type: String,
-      enum: ['chatbot', 'task', 'workflow', 'api'],
+      enum: ['chatbot', 'task', 'workflow', 'api', 'flow'],
       required: true,
       default: 'chatbot',
     },
@@ -543,6 +543,31 @@ const agentSchema = new mongoose.Schema(
         enabled: { type: Boolean, default: true },
       },
     ],
+    // Flow agents (type 'flow'): conversations are run by the deterministic flow
+    // engine (services/flow) from the flow's published version, not by the LLM.
+    flow_config: {
+      flow_id: { type: String, ref: 'Flow', default: null },
+      // Groups participants across agents of one campaign (defaults to the agent)
+      campaign_key: { type: String, default: null, trim: true },
+    },
+    // Opt-out keywords. When enabled, checked on every inbound message, in every channel
+    // mode (flow, LLM, human-controlled), before anything else runs. See services/optOutService.js
+    opt_out: {
+      // Not set → on for flow agents, off for every other agent type
+      enabled: { type: Boolean, default: undefined },
+      // Matched case- and accent-insensitively against the whole message
+      keywords: {
+        type: [String],
+        default: undefined, // undefined → defaults (STOP, UNSUBSCRIBE, PARAR, CANCELAR, SAIR, BAJA)
+      },
+      // Template quick-reply payloads that mean "opt out"
+      payloads: { type: [String], default: undefined },
+      // Per-locale confirmation, e.g. { 'en-GB': '...', 'fr-FR': '...' }; a string is used for every locale
+      confirmation_message: { type: mongoose.Schema.Types.Mixed, default: null },
+      // Keywords that undo an opt-out (empty by default)
+      opt_in_keywords: { type: [String], default: undefined },
+      opt_in_confirmation_message: { type: mongoose.Schema.Types.Mixed, default: null },
+    },
     // GDPR configuration
     gdpr: {
       // Encrypt message content at rest using AES-256 (see src/utils/encryption.js)
@@ -564,6 +589,28 @@ const agentSchema = new mongoose.Schema(
     toObject: { virtuals: true },
   }
 );
+
+// api_caller secrets are stored encrypted (utils/toolSecrets.js). Runs on every
+// save, so secrets set through any path (API, config endpoints, scripts) are
+// encrypted before they reach the database.
+agentSchema.pre('save', function (next) {
+  try {
+    const { encryptToolParameters, TOOLS_WITH_AUTH } = require('../utils/toolSecrets');
+    let changed = false;
+    for (const tool of this.tools || []) {
+      if (!TOOLS_WITH_AUTH.has(tool.name) || !tool.parameters) continue;
+      const result = encryptToolParameters(tool.parameters);
+      if (result.changed) {
+        tool.parameters = result.parameters;
+        changed = true;
+      }
+    }
+    if (changed) this.markModified('tools');
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
 
 // Ensure unique agent names within a project
 agentSchema.index({ project: 1, name: 1 }, { unique: true });

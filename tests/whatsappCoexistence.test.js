@@ -1,6 +1,8 @@
 'use strict';
 
 process.env.CHANNEL_ECHO_MATCH_GRACE_MS = '1';
+// Signature verification has its own tests (metaSignature.test.js)
+process.env.META_WEBHOOK_SIGNATURE_DISABLED = 'true';
 
 jest.mock('../src/utils/encryption', () => ({
   isEncrypted: () => false,
@@ -20,6 +22,28 @@ jest.mock('../src/services/mediaStorageService', () => ({ processAndStore: jest.
 jest.mock('../src/services/attachmentProcessingService', () => ({ interpretChannelMedia: jest.fn() }));
 jest.mock('../src/services/channelTurnBufferService', () => ({ bufferTurn: jest.fn() }));
 jest.mock('../src/services/messageTransformerService', () => ({ process: jest.fn() }));
+// Webhooks are stored on the durable inbound queue before the 200; `drainQueue` then runs
+// the stored jobs one at a time, in order, like the partitioned worker does (a failed job is
+// retried on its own by the real queue, so it doesn't stop the next one).
+const mockQueued = [];
+jest.mock('../src/services/jobQueueService', () => ({
+  enqueue: jest.fn(async (queue, payload, opts) => {
+    mockQueued.push({ queue, payload, opts });
+    return { _id: `job-${mockQueued.length}` };
+  }),
+}));
+const drainQueue = async () => {
+  const { processInbound } = require('../src/services/channelInboundService');
+  while (mockQueued.length > 0) {
+    const job = mockQueued.shift();
+    if (job.queue !== 'channel_inbound') continue;
+    try {
+      await processInbound(job.payload);
+    } catch {
+      // retried by the queue
+    }
+  }
+};
 
 const Agent = require('../src/models/Agent');
 const ChannelConfig = require('../src/models/ChannelConfig');
@@ -91,7 +115,9 @@ const mockRes = () => {
 };
 const post = async (handler, body, params = {}) => {
   const res = mockRes();
-  await handler({ method: 'POST', body, params, ip: '127.0.0.1' }, res);
+  await handler({ method: 'POST', body, params, ip: '127.0.0.1', headers: {} }, res);
+  // The worker picks the stored jobs up after the response (not awaited here)
+  drainQueue();
   return res;
 };
 
@@ -166,10 +192,15 @@ describe('field dispatch', () => {
     );
   });
 
-  test('status updates are still ignored', async () => {
+  test('status updates are normalized for delivery tracking', async () => {
     const body = webhook('messages', { metadata, statuses: [{ id: 'wamid.S', status: 'read', recipient_id: USER }] });
 
-    await expect(service.handleIncomingMessage(body)).resolves.toBeNull();
+    await expect(service.handleIncomingMessage(body)).resolves.toMatchObject({
+      type: 'status',
+      status: 'read',
+      message_id: 'wamid.S',
+      user_identifier: USER,
+    });
   });
 });
 
@@ -617,6 +648,10 @@ describe('channel service cache', () => {
 });
 
 describe('legacy per-agent endpoint', () => {
+  beforeEach(() => {
+    ChannelConfig.findOne.mockReturnValue({ select: () => ({ lean: async () => null }) });
+  });
+
   test('does not log sync webhook contents', async () => {
     jest.spyOn(orchestrator, 'handleIncomingMessage').mockResolvedValue({ success: true });
 

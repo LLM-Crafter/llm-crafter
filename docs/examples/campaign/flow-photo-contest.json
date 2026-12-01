@@ -1,0 +1,289 @@
+{
+  "schema_version": 1,
+  "name": "Photo contest",
+  "default_locale": "en-GB",
+  "locales": ["en-GB", "fr-FR"],
+  "locale_selection": {
+    "strategy": "phone_prefix",
+    "prefix_map": { "+44": "en-GB", "+33": "fr-FR" }
+  },
+  "campaign": {
+    "name": "Fernhill Photo Contest",
+    "code": "PHOTO27",
+    "ends": "2027-08-31",
+    "contacts": { "email": "contest@fernhill.example", "phone": "+44 20 7946 0000", "hours": "Mon–Fri, 9am–5pm" }
+  },
+  "schedule": {
+    "active_from": "2027-05-01T00:00:00+01:00",
+    "active_to": "2027-09-01T00:00:00+01:00",
+    "closed_message": {
+      "en-GB": "The Fernhill Photo Contest isn't open right now. Thanks for your interest!",
+      "fr-FR": "Le concours photo de Fernhill n'est pas ouvert en ce moment. Merci de votre intérêt !"
+    }
+  },
+  "session": { "expiry_minutes": 1440, "on_expiry": "resume" },
+  "media": { "delete_after_forward": true, "retention_days": 30 },
+  "global_keywords": [
+    { "id": "menu", "keywords": { "en-GB": ["menu", "start", "home"], "fr-FR": ["menu", "accueil", "début"] }, "payloads": ["menu"], "goto": "main_menu" }
+  ],
+  "fallback": {
+    "message": {
+      "en-GB": "Sorry, I didn't get that. Pick an option below or type *menu*.",
+      "fr-FR": "Je n'ai pas compris. Choisissez une option ci-dessous ou écrivez *menu*."
+    },
+    "max_retries": 3,
+    "after_max_retries": "main_menu"
+  },
+  "start_node": "consent",
+  "nodes": [
+    {
+      "id": "consent",
+      "type": "consent_gate",
+      "terms_version": "2027-05",
+      "text": {
+        "en-GB": "Hi! 👋 Welcome to the {{campaign.name}}.\n\nTo take part, please accept the contest rules and the privacy policy: https://fernhill.example/contest/rules",
+        "fr-FR": "Bonjour ! 👋 Bienvenue au concours photo de Fernhill.\n\nPour participer, acceptez le règlement et la politique de confidentialité : https://fernhill.example/concours/reglement"
+      },
+      "accept": { "id": "accept_terms", "title": { "en-GB": "I accept", "fr-FR": "J'accepte" }, "aliases": { "en-GB": ["i accept", "accept", "yes"], "fr-FR": ["j'accepte", "accepte", "oui"] } },
+      "decline": {
+        "id": "decline_terms",
+        "title": { "en-GB": "No thanks", "fr-FR": "Non merci" },
+        "next": "declined"
+      },
+      "check_action": { "connector": "club_api", "action": "check_consent", "inputs": { "phone": "{{participant.phone}}" }, "accepted_path": "$.accepted" },
+      "record_action": { "connector": "club_api", "action": "record_consent", "inputs": { "phone": "{{participant.phone}}", "terms_version": "2027-05" } },
+      "invalid_message": {
+        "en-GB": "To continue, tap *I accept*.",
+        "fr-FR": "Pour continuer, appuyez sur *J'accepte*."
+      },
+      "next": "main_menu"
+    },
+    {
+      "id": "declined",
+      "type": "end",
+      "message": {
+        "en-GB": "You need to accept the rules to take part. If you change your mind, just send us a message.",
+        "fr-FR": "Il faut accepter le règlement pour participer. Si vous changez d'avis, envoyez-nous un message."
+      },
+      "on_next_message": "restart"
+    },
+    {
+      "id": "main_menu",
+      "type": "list",
+      "text": {
+        "en-GB": "What would you like to do?",
+        "fr-FR": "Que souhaitez-vous faire ?"
+      },
+      "footer": { "en-GB": "Type menu at any time", "fr-FR": "Écrivez menu à tout moment" },
+      "button_label": { "en-GB": "See options", "fr-FR": "Voir les options" },
+      "sections": [
+        {
+          "title": { "en-GB": "Contest", "fr-FR": "Concours" },
+          "rows": [
+            { "id": "send_entry", "title": { "en-GB": "Send a photo", "fr-FR": "Envoyer une photo" }, "description": { "en-GB": "Enter a landscape photo", "fr-FR": "Participez avec un paysage" }, "next": "ask_entry" },
+            { "id": "my_entries", "title": { "en-GB": "My entries", "fr-FR": "Mes photos" }, "description": { "en-GB": "Approved, pending and rejected", "fr-FR": "Acceptées, en attente, refusées" }, "next": "fetch_entries" }
+          ]
+        },
+        {
+          "title": { "en-GB": "Help", "fr-FR": "Aide" },
+          "rows": [
+            { "id": "faq", "title": { "en-GB": "FAQ", "fr-FR": "Questions fréquentes" }, "next": "faq_menu" },
+            { "id": "contacts", "title": { "en-GB": "Contact us", "fr-FR": "Nous contacter" }, "next": "contacts" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ask_entry",
+      "type": "collect_media",
+      "prompt": {
+        "en-GB": "Send your *photo* (JPG or PNG, up to 10 MB). One landscape per message, please. (Type *back* to return to the menu)",
+        "fr-FR": "Envoyez votre *photo* (JPG ou PNG, 10 Mo maximum). Un paysage par message, s'il vous plaît. (Écrivez *retour* pour revenir au menu)"
+      },
+      "variable": "entry",
+      "allowed_types": ["image"],
+      "max_size_mb": 10,
+      "invalid_message": {
+        "en-GB": "I need a photo (JPG/PNG) for your entry.",
+        "fr-FR": "J'ai besoin d'une photo (JPG/PNG) pour votre participation."
+      },
+      "invalid_type_message": {
+        "en-GB": "That file isn't accepted. Send a JPG or PNG photo of up to 10 MB.",
+        "fr-FR": "Ce fichier n'est pas accepté. Envoyez une photo JPG ou PNG de 10 Mo maximum."
+      },
+      "cancel_keywords": { "en-GB": ["back"], "fr-FR": ["retour"] },
+      "on_cancel": "main_menu",
+      "max_retries": 3,
+      "on_max_retries": "main_menu",
+      "next": "submit_entry"
+    },
+    {
+      "id": "submit_entry",
+      "type": "api_call",
+      "connector": "club_api",
+      "action": "submit_document",
+      "inputs": { "phone": "{{participant.phone}}", "file": "{{entry.media_id}}", "campaign": "PHOTO27", "kind": "contest_entry" },
+      "document": { "reference": "{{document_ref}}", "status": "pending" },
+      "on_success": "entry_ok",
+      "on_error": "entry_error",
+      "on_timeout": "entry_error",
+      "branches": { "duplicate": "entry_duplicate", "unreadable": "entry_unreadable" }
+    },
+    {
+      "id": "entry_ok",
+      "type": "message",
+      "text": {
+        "en-GB": "✅ Photo received (ref. {{document_ref}}). The judges will review it and we'll let you know once it's approved.",
+        "fr-FR": "✅ Photo reçue (réf. {{document_ref}}). Le jury va l'examiner et nous vous préviendrons dès qu'elle sera acceptée."
+      },
+      "next": "after_submit"
+    },
+    {
+      "id": "entry_duplicate",
+      "type": "message",
+      "text": {
+        "en-GB": "You've already sent this photo.",
+        "fr-FR": "Vous avez déjà envoyé cette photo."
+      },
+      "next": "after_submit"
+    },
+    {
+      "id": "entry_unreadable",
+      "type": "message",
+      "text": {
+        "en-GB": "We couldn't open that photo. Please send it again, ideally as the original file.",
+        "fr-FR": "Nous n'avons pas pu ouvrir cette photo. Renvoyez-la, de préférence le fichier d'origine."
+      },
+      "next": "ask_entry"
+    },
+    {
+      "id": "entry_error",
+      "type": "message",
+      "text": {
+        "en-GB": "We couldn't finish that right now. Please try again in a few minutes.",
+        "fr-FR": "Impossible de terminer pour le moment. Réessayez dans quelques minutes."
+      },
+      "next": "main_menu"
+    },
+    {
+      "id": "after_submit",
+      "type": "buttons",
+      "text": { "en-GB": "Want to send another?", "fr-FR": "Envoyer une autre photo ?" },
+      "buttons": [
+        { "id": "send_another", "title": { "en-GB": "Send another", "fr-FR": "Une autre" }, "next": "ask_entry" },
+        { "id": "back_menu", "title": { "en-GB": "Main menu", "fr-FR": "Menu principal" }, "next": "main_menu" }
+      ]
+    },
+    {
+      "id": "fetch_entries",
+      "type": "api_call",
+      "connector": "club_api",
+      "action": "list_documents",
+      "inputs": { "phone": "{{participant.phone}}" },
+      "on_success": "show_entries",
+      "on_error": "entry_error"
+    },
+    {
+      "id": "show_entries",
+      "type": "show_result",
+      "text": {
+        "en-GB": "📷 *Your entries* ({{documents_total}})\n\n✅ Approved\n{{#validated}}• {{reference}} — {{date}}\n{{/validated}}{{^validated}}• none\n{{/validated}}\n⏳ Pending\n{{#pending}}• {{reference}} — {{date}}\n{{/pending}}{{^pending}}• none\n{{/pending}}\n❌ Rejected\n{{#rejected}}• {{reference}} — {{reason}}\n{{/rejected}}{{^rejected}}• none\n{{/rejected}}",
+        "fr-FR": "📷 *Vos photos* ({{documents_total}})\n\n✅ Acceptées\n{{#validated}}• {{reference}} — {{date}}\n{{/validated}}{{^validated}}• aucune\n{{/validated}}\n⏳ En attente\n{{#pending}}• {{reference}} — {{date}}\n{{/pending}}{{^pending}}• aucune\n{{/pending}}\n❌ Refusées\n{{#rejected}}• {{reference}} — {{reason}}\n{{/rejected}}{{^rejected}}• aucune\n{{/rejected}}"
+      },
+      "next": "after_entries"
+    },
+    {
+      "id": "after_entries",
+      "type": "buttons",
+      "text": { "en-GB": "What next?", "fr-FR": "Et maintenant ?" },
+      "buttons": [
+        { "id": "send_entry", "title": { "en-GB": "Send a photo", "fr-FR": "Envoyer une photo" }, "next": "ask_entry" },
+        { "id": "back_menu", "title": { "en-GB": "Main menu", "fr-FR": "Menu principal" }, "next": "main_menu" }
+      ]
+    },
+    {
+      "id": "faq_menu",
+      "type": "list",
+      "analytics_tag": "faq",
+      "text": { "en-GB": "Pick a question:", "fr-FR": "Choisissez une question :" },
+      "button_label": { "en-GB": "Questions", "fr-FR": "Questions" },
+      "sections": [
+        {
+          "rows": [
+            { "id": "faq_how", "title": { "en-GB": "How do I enter?", "fr-FR": "Comment participer ?" }, "next": "faq_how_answer" },
+            { "id": "faq_valid", "title": { "en-GB": "Which photos count?", "fr-FR": "Quelles photos ?" }, "next": "faq_valid_answer" },
+            { "id": "faq_time", "title": { "en-GB": "How long does it take?", "fr-FR": "Quel délai ?" }, "next": "faq_time_answer" },
+            { "id": "back_menu", "title": { "en-GB": "Main menu", "fr-FR": "Menu principal" }, "next": "main_menu" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "faq_how_answer",
+      "type": "message",
+      "text": {
+        "en-GB": "Send your landscape photos here. Every approved photo earns club points and goes into the gallery, where the judges pick the winners.",
+        "fr-FR": "Envoyez vos photos de paysage ici. Chaque photo acceptée rapporte des points au club et rejoint la galerie, où le jury choisit les gagnants."
+      },
+      "next": "faq_more"
+    },
+    {
+      "id": "faq_valid_answer",
+      "type": "message",
+      "text": {
+        "en-GB": "Photos must be your own, taken outdoors between 1 May and 31 August 2027, with no added text or borders.",
+        "fr-FR": "Les photos doivent être les vôtres, prises en extérieur entre le 1er mai et le 31 août 2027, sans texte ni cadre ajouté."
+      },
+      "next": "faq_more"
+    },
+    {
+      "id": "faq_time_answer",
+      "type": "message",
+      "text": {
+        "en-GB": "The judges review photos within 3 working days. We'll tell you here when yours is approved.",
+        "fr-FR": "Le jury examine les photos sous 3 jours ouvrés. Nous vous préviendrons ici quand la vôtre sera acceptée."
+      },
+      "next": "faq_more"
+    },
+    {
+      "id": "faq_more",
+      "type": "buttons",
+      "text": { "en-GB": "Anything else?", "fr-FR": "Autre chose ?" },
+      "buttons": [
+        { "id": "more_faq", "title": { "en-GB": "Another question", "fr-FR": "Autre question" }, "next": "faq_menu" },
+        { "id": "back_menu", "title": { "en-GB": "Main menu", "fr-FR": "Menu principal" }, "next": "main_menu" }
+      ]
+    },
+    {
+      "id": "contacts",
+      "type": "message",
+      "text": {
+        "en-GB": "📞 {{campaign.contacts.phone}}\n✉️ {{campaign.contacts.email}}\n🕘 {{campaign.contacts.hours}}",
+        "fr-FR": "📞 {{campaign.contacts.phone}}\n✉️ {{campaign.contacts.email}}\n🕘 Lun–Ven, 9h–17h"
+      },
+      "next": "main_menu"
+    }
+  ],
+  "triggers": [
+    {
+      "id": "entry_approved",
+      "event": "document_status_changed",
+      "when": { "var": "document.status", "op": "eq", "value": "validated" },
+      "send_template": {
+        "name": "entry_approved",
+        "language": "en_GB",
+        "variables": { "body": ["{{document.reference}}", "{{variables.points}}", "{{variables.goal}}"] }
+      }
+    },
+    {
+      "id": "entry_rejected",
+      "event": "document_status_changed",
+      "when": { "var": "document.status", "op": "eq", "value": "rejected" },
+      "send_template": {
+        "name": "entry_rejected",
+        "language": "en_GB",
+        "variables": { "body": ["{{document.reference}}", "{{document.reason}}"] }
+      }
+    }
+  ]
+}

@@ -1,0 +1,189 @@
+{
+  "schema_version": 1,
+  "name": "Trail challenge",
+  "default_locale": "en-GB",
+  "locales": ["en-GB", "fr-FR"],
+  "locale_selection": {
+    "strategy": "phone_prefix",
+    "prefix_map": { "+44": "en-GB", "+33": "fr-FR" }
+  },
+  "campaign": {
+    "name": "Five Peaks Challenge",
+    "regions": ["North Ridge", "Lakeside", "Old Forest", "Coastal Path", "High Moor"],
+    "rule": "A region is complete after 3 approved check-in photos from that region."
+  },
+  "schedule": {
+    "active_from": "2027-04-01T00:00:00Z",
+    "active_to": "2027-10-01T00:00:00Z",
+    "closed_message": {
+      "en-GB": "The Five Peaks Challenge is closed at the moment.",
+      "fr-FR": "Le défi des Cinq Sommets est fermé pour le moment."
+    }
+  },
+  "session": { "expiry_minutes": 720, "on_expiry": "resume", "resume_message": { "en-GB": "Welcome back! 👋", "fr-FR": "Bon retour ! 👋" } },
+  "media": { "delete_after_forward": true, "retention_days": 14 },
+  "ai": {
+    "prompt": {
+      "en-GB": "You are the assistant of the Five Peaks Challenge, a hiking challenge run by the Fernhill Hiking Club. Answer questions about the challenge and about the member's progress. Keep it short and friendly.",
+      "fr-FR": "Tu es l'assistant du défi des Cinq Sommets, un défi de randonnée organisé par le Fernhill Hiking Club. Réponds aux questions sur le défi et sur la progression du membre. Sois bref et aimable."
+    },
+    "context": {
+      "faq": "How to take part: at the trail marker of a route, take a photo that shows the marker and send it through this WhatsApp. Each check-in photo is reviewed within 2 working days. Regions: North Ridge, Lakeside, Old Forest, Coastal Path, High Moor. A region is complete after 3 approved check-ins from that region. Rewards: completing 3 regions earns the club's enamel badge; completing all 5 regions earns a club jacket. The challenge ends on 30 September 2027."
+    },
+    "context_variables": ["participant.profile_name"],
+    "temperature": 0.2,
+    "guard": {
+      "fallback_message": {
+        "en-GB": "I can't confirm that here. Tap *My progress* in the menu to see your latest figures.",
+        "fr-FR": "Je ne peux pas le confirmer ici. Appuyez sur *Ma progression* dans le menu pour voir vos chiffres à jour."
+      }
+    }
+  },
+  "global_keywords": [
+    { "id": "menu", "keywords": { "en-GB": ["menu"], "fr-FR": ["menu"] }, "payloads": ["menu"], "goto": "main_menu" }
+  ],
+  "fallback": {
+    "message": { "en-GB": "Sorry, I didn't get that. Pick an option or type *menu*.", "fr-FR": "Je n'ai pas compris. Choisissez une option ou écrivez *menu*." },
+    "route_text_to": "ai_help",
+    "max_retries": 3,
+    "after_max_retries": "main_menu"
+  },
+  "start_node": "consent",
+  "nodes": [
+    {
+      "id": "consent",
+      "type": "consent_gate",
+      "terms_version": "2027-04",
+      "text": {
+        "en-GB": "Welcome to the Five Peaks Challenge 🥾\n\nTo take part, please accept the challenge rules and the privacy policy: https://fernhill.example/five-peaks/rules",
+        "fr-FR": "Bienvenue au défi des Cinq Sommets 🥾\n\nPour participer, acceptez le règlement et la politique de confidentialité : https://fernhill.example/cinq-sommets/reglement"
+      },
+      "accept": { "id": "accept_terms", "title": { "en-GB": "I accept", "fr-FR": "J'accepte" } },
+      "decline": { "id": "decline_terms", "title": { "en-GB": "No thanks", "fr-FR": "Non merci" }, "next": "declined" },
+      "record_action": { "connector": "club_api", "action": "record_consent", "inputs": { "phone": "{{participant.phone}}", "terms_version": "2027-04" } },
+      "next": "main_menu"
+    },
+    {
+      "id": "declined",
+      "type": "end",
+      "message": { "en-GB": "You need to accept the rules to take part.", "fr-FR": "Il faut accepter le règlement pour participer." }
+    },
+    {
+      "id": "main_menu",
+      "type": "buttons",
+      "text": {
+        "en-GB": "Hi{{#participant.profile_name}} {{participant.profile_name}}{{/participant.profile_name}}! You can send a check-in photo, see your progress or ask a question.",
+        "fr-FR": "Bonjour{{#participant.profile_name}} {{participant.profile_name}}{{/participant.profile_name}} ! Vous pouvez envoyer une photo de passage, voir votre progression ou poser une question."
+      },
+      "buttons": [
+        { "id": "send_checkin", "title": { "en-GB": "Send check-in", "fr-FR": "Envoyer une photo" }, "next": "ask_checkin" },
+        { "id": "my_progress", "title": { "en-GB": "My progress", "fr-FR": "Ma progression" }, "next": "fetch_progress" },
+        { "id": "ask_question", "title": { "en-GB": "Ask a question", "fr-FR": "Poser une question" }, "next": "ai_help" }
+      ],
+      "on_free_text": "ai_help"
+    },
+    {
+      "id": "ai_help",
+      "type": "ai_turn",
+      "greeting": { "en-GB": "Go ahead, what's your question? 🙂", "fr-FR": "Je vous écoute, quelle est votre question ? 🙂" },
+      "prompt": {
+        "en-GB": "If the member wants to send a check-in photo, use the submit_checkin exit. To see detailed progress per region, use the get_progress tool.",
+        "fr-FR": "Si le membre veut envoyer une photo de passage, utilise la sortie submit_checkin. Pour voir la progression par région, utilise l'outil get_progress."
+      },
+      "tools": [
+        { "connector": "club_api", "action": "get_progress", "inputs": { "phone": "{{participant.phone}}" } },
+        { "connector": "club_api", "action": "get_status", "inputs": { "phone": "{{participant.phone}}" } }
+      ],
+      "exits": [
+        { "id": "submit_checkin", "description": "the member wants to send a check-in photo now", "next": "ask_checkin" },
+        { "id": "show_progress", "description": "the member wants to see the progress screen", "next": "fetch_progress" },
+        { "id": "menu", "description": "the member wants the main menu or is done", "next": "main_menu" }
+      ],
+      "on_media": "ask_checkin",
+      "max_turns": 8,
+      "on_max_turns": "main_menu"
+    },
+    {
+      "id": "ask_checkin",
+      "type": "collect_media",
+      "prompt": { "en-GB": "Send the photo of the trail marker 📸", "fr-FR": "Envoyez la photo de la balise du sentier 📸" },
+      "variable": "checkin",
+      "allowed_types": ["image"],
+      "max_size_mb": 10,
+      "invalid_message": { "en-GB": "I need a photo that shows the trail marker.", "fr-FR": "J'ai besoin d'une photo où l'on voit la balise du sentier." },
+      "cancel_keywords": { "en-GB": ["back"], "fr-FR": ["retour"] },
+      "on_cancel": "main_menu",
+      "next": "submit_checkin"
+    },
+    {
+      "id": "submit_checkin",
+      "type": "api_call",
+      "connector": "club_api",
+      "action": "submit_document",
+      "inputs": { "phone": "{{participant.phone}}", "file": "{{checkin.media_id}}", "campaign": "FIVEPEAKS", "kind": "checkin" },
+      "document": { "reference": "{{document_ref}}", "status": "pending" },
+      "on_success": "checkin_ok",
+      "on_error": "checkin_error",
+      "on_timeout": "checkin_error",
+      "branches": { "duplicate": "checkin_duplicate", "unreadable": "checkin_unreadable" }
+    },
+    {
+      "id": "checkin_ok",
+      "type": "message",
+      "text": {
+        "en-GB": "✅ Check-in received (ref. {{document_ref}}). We'll let you know once it's approved.",
+        "fr-FR": "✅ Photo reçue (réf. {{document_ref}}). Nous vous préviendrons dès qu'elle sera validée."
+      },
+      "next": "main_menu"
+    },
+    {
+      "id": "checkin_duplicate",
+      "type": "message",
+      "text": { "en-GB": "You've already sent this check-in.", "fr-FR": "Vous avez déjà envoyé cette photo." },
+      "next": "main_menu"
+    },
+    {
+      "id": "checkin_unreadable",
+      "type": "message",
+      "text": { "en-GB": "We can't make out the trail marker in that photo. Send another one with the marker clearly in view.", "fr-FR": "On ne distingue pas la balise sur cette photo. Envoyez-en une autre où la balise est bien visible." },
+      "next": "ask_checkin"
+    },
+    {
+      "id": "checkin_error",
+      "type": "message",
+      "text": { "en-GB": "We couldn't send it right now. Please try again in a few minutes.", "fr-FR": "Impossible de l'envoyer pour le moment. Réessayez dans quelques minutes." },
+      "next": "main_menu"
+    },
+    {
+      "id": "fetch_progress",
+      "type": "api_call",
+      "connector": "club_api",
+      "action": "get_progress",
+      "inputs": { "phone": "{{participant.phone}}" },
+      "participant_outputs": { "regions_completed": "$.completed" },
+      "on_success": "show_progress",
+      "on_error": "checkin_error"
+    },
+    {
+      "id": "show_progress",
+      "type": "show_result",
+      "text": {
+        "en-GB": "📊 *Your progress*\n\n{{#regions}}• {{name}}: {{done}}/{{goal}}{{#complete}} ✅{{/complete}}\n{{/regions}}\nRegions completed: {{regions_completed}}",
+        "fr-FR": "📊 *Votre progression*\n\n{{#regions}}• {{name}} : {{done}}/{{goal}}{{#complete}} ✅{{/complete}}\n{{/regions}}\nRégions terminées : {{regions_completed}}"
+      },
+      "next": "main_menu"
+    }
+  ],
+  "triggers": [
+    {
+      "id": "checkin_approved",
+      "event": "document_status_changed",
+      "when": { "var": "document.status", "op": "eq", "value": "validated" },
+      "send_template": {
+        "name": "checkin_approved",
+        "language": "en_GB",
+        "variables": { "body": ["{{document.reference}}", "{{variables.points}}", "{{variables.goal}}"] }
+      }
+    }
+  ]
+}

@@ -1,0 +1,112 @@
+{
+  "name": "club_api",
+  "description": "Example members API of a fictional hiking club (photo entries, consent, points, challenge progress). Machine credentials: OAuth2 client credentials, JWT access tokens.",
+  "base_url": "https://api.fernhill.example/v1",
+  "timeout_ms": 10000,
+  "retry": { "max_attempts": 3, "backoff_ms": 500 },
+  "auth": {
+    "type": "oauth2_client_credentials",
+    "token_url": "https://api.fernhill.example/oauth/token",
+    "client_id": "crafter-flows",
+    "client_secret": "REPLACE_ME",
+    "scope": "documents:write members:read",
+    "client_auth": "basic"
+  },
+  "actions": [
+    {
+      "name": "check_consent",
+      "description": "Whether the member already accepted the current rules",
+      "method": "GET",
+      "path": "/members/{phone}/consent",
+      "inputs": [{ "name": "phone", "type": "string", "required": true }],
+      "response_mapping": { "consent_accepted": "$.accepted", "consent_version": "$.terms_version" },
+      "success_statuses": [200, 404]
+    },
+    {
+      "name": "record_consent",
+      "method": "POST",
+      "path": "/members/{phone}/consent",
+      "body_type": "json",
+      "body": { "terms_version": "{{terms_version}}", "accepted": true, "channel": "whatsapp" },
+      "inputs": [
+        { "name": "phone", "type": "string", "required": true },
+        { "name": "terms_version", "type": "string", "required": true }
+      ]
+    },
+    {
+      "name": "submit_document",
+      "description": "Upload a photo (contest entry or trail check-in) for review",
+      "method": "POST",
+      "path": "/members/{phone}/documents",
+      "body_type": "multipart",
+      "body": { "campaign": "{{campaign}}", "kind": "{{kind}}" },
+      "file": { "input": "file", "field_name": "file" },
+      "inputs": [
+        { "name": "phone", "type": "string", "required": true },
+        { "name": "file", "type": "media", "required": true },
+        { "name": "campaign", "type": "string", "required": true },
+        { "name": "kind", "type": "string", "required": true }
+      ],
+      "response_mapping": { "document_ref": "$.id", "document_status": "$.status" },
+      "error_mapping": [
+        { "when": { "status": [409] }, "branch": "duplicate" },
+        { "when": { "status": [422], "path": "$.code", "equals": "UNREADABLE" }, "branch": "unreadable" }
+      ],
+      "timeout_ms": 20000,
+      "retry": { "max_attempts": 2, "backoff_ms": 1000, "retry_on": [502, 503, 504, "network"] }
+    },
+    {
+      "name": "list_documents",
+      "method": "GET",
+      "path": "/members/{phone}/documents",
+      "inputs": [{ "name": "phone", "type": "string", "required": true }],
+      "response_mapping": {
+        "validated": "$.validated",
+        "pending": "$.pending",
+        "rejected": "$.rejected",
+        "documents_total": "$.total"
+      }
+    },
+    {
+      "name": "get_status",
+      "description": "Club points and goal of the member",
+      "method": "GET",
+      "path": "/members/{phone}/status",
+      "inputs": [{ "name": "phone", "type": "string", "required": true }],
+      "response_mapping": { "points": "$.points", "goal": "$.goal", "documents_validated": "$.documents.validated", "documents_pending": "$.documents.pending" },
+      "ai_tool": { "enabled": true, "description": "Get the member's club points, goal and how many photos are approved or pending." }
+    },
+    {
+      "name": "get_progress",
+      "description": "Challenge progress by trail region",
+      "method": "GET",
+      "path": "/members/{phone}/progress",
+      "inputs": [{ "name": "phone", "type": "string", "required": true }],
+      "response_mapping": { "regions": "$.regions", "regions_completed": "$.completed" },
+      "ai_tool": { "enabled": true, "description": "Get the member's challenge progress per trail region (done / goal)." }
+    },
+    {
+      "name": "get_points_bulk",
+      "description": "Points for many members (just-in-time variables of outbound sends)",
+      "method": "POST",
+      "path": "/members/points:batch",
+      "body_type": "json",
+      "body": { "phones": "{{phones}}" },
+      "inputs": [{ "name": "phones", "type": "object", "required": true }]
+    }
+  ],
+  "inbound": {
+    "enabled": true,
+    "allow_api_key": false,
+    "mapping": {
+      "event": "$.event",
+      "phone": "$.member.phone",
+      "agent_id": "$.agent_id",
+      "idempotency_key": "$.id",
+      "document_ref": "$.document.id",
+      "document_status": "$.document.status",
+      "document_reason": "$.document.reason",
+      "variables": { "points": "$.member.points", "goal": "$.member.goal" }
+    }
+  }
+}

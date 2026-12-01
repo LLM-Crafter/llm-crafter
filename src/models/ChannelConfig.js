@@ -46,7 +46,19 @@ const channelConfigSchema = new mongoose.Schema(
         access_token: String, // Encrypted
         // 360Dialog
         api_key: String, // Encrypted
+        // Meta app secret used to verify X-Hub-Signature-256 on this number's webhooks
+        // when META_APP_SECRET doesn't cover it (customer-owned Meta app). Encrypted.
+        app_secret: String,
       },
+      // Messaging limits Meta applies to this number (cached from the Graph API)
+      messaging_limits: {
+        tier: String, // TIER_250 | TIER_1K | TIER_10K | TIER_100K | TIER_UNLIMITED
+        throughput_level: String, // STANDARD | HIGH
+        fetched_at: Date,
+      },
+      // Delete stored inbound media after this many days (null = keep). A flow's own
+      // media.retention_days takes precedence for its conversations.
+      media_retention_days: { type: Number, default: null, min: 1 },
       webhook_url: String,
       verify_token: String, // For Meta webhook verification
       // Set when Meta reports the customer disconnected (account_update PARTNER_REMOVED).

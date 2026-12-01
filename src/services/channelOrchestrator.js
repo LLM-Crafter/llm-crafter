@@ -14,6 +14,8 @@ const channelTurnBufferService = require('./channelTurnBufferService');
 const messageTransformerService = require('./messageTransformerService');
 const hookService = require('./hookService');
 const { isIgnoredContact, getActiveWelcomeMessage } = require('../utils/whatsappContactSettings');
+const optOutService = require('./optOutService');
+const { VERIFIED_CHANNEL } = require('../utils/verifiedChannel');
 
 // Import channel services
 const WhatsAppService = require('./channels/whatsappService');
@@ -329,6 +331,11 @@ class ChannelOrchestrator {
         if (normalizedMessage.type === 'delivery_failed') {
           return this._recordDeliveryFailure(agentId, channel, normalizedMessage);
         }
+
+        // sent / delivered / read / failed, with Meta pricing
+        if (normalizedMessage.type === 'status') {
+          return this._recordStatus(agentId, channel, normalizedMessage);
+        }
       }
 
       // Show typing indicator for channels that support it
@@ -364,6 +371,35 @@ class ChannelOrchestrator {
         `[ChannelOrchestrator] Processing message for conversation: ${conversation._id}, status: ${conversation.status}, handler: ${conversation.current_handler}`
       );
 
+      // A message already stored (webhook or job redelivery) is not processed again
+      if (await this._isAlreadyStored(conversation, normalizedMessage.message_id)) {
+        return { success: true, status: 'duplicate', conversation_id: conversation._id };
+      }
+
+      const agent = await this._loadAgentLite(agentId);
+      const participant = await this._linkParticipant(agent, channel, conversation, normalizedMessage);
+
+      // Ensure content is at least an empty string (never null/undefined)
+      if (!normalizedMessage.content) {
+        normalizedMessage.content = '';
+      }
+
+      // Opt-out comes first, in every mode (flow, LLM, human-controlled), and is never
+      // merged into the debounce buffer
+      const optOut = agent ? optOutService.detect(agent, normalizedMessage) : null;
+      if (optOut) {
+        return optOutService.handle({
+          agent,
+          channel,
+          channelService,
+          conversation,
+          participant,
+          normalized: normalizedMessage,
+          detection: optOut,
+          recordOutboundIds: (ch, ids) => this._recordOutboundMessageIds(ch, ids),
+        });
+      }
+
       // Numbers on the ignored list never reach the agent (or any LLM, so their media isn't
       // interpreted); the team handles them
       const isIgnored = this._isIgnoredContact(channel, channelService, normalizedMessage.user_identifier);
@@ -374,12 +410,12 @@ class ChannelOrchestrator {
         channelService,
         conversation,
         normalizedMessage.media,
-        { interpret: !isIgnored }
+        { interpret: !isIgnored && agent?.type !== 'flow', participantId: participant?._id || null, projectId: agent?.project || null }
       );
 
-      // Ensure content is at least an empty string (never null/undefined)
-      if (!normalizedMessage.content) {
-        normalizedMessage.content = '';
+      // Flow agents emit message.in themselves (with the flow context)
+      if (agent && agent.type !== 'flow') {
+        this._emitMessageIn(agent, channel, conversation, participant, normalizedMessage, storedMedia);
       }
 
       if (isIgnored) {
@@ -420,8 +456,10 @@ class ChannelOrchestrator {
       // Debounce agent processing on chat-style channels so a burst of messages (or
       // messages plus attachments) from the same exchange gets handled as a single turn.
       // Buffered in Mongo (not in-process) so this is correct across multiple app instances.
+      // Flow agents are never debounced: every tap and message is its own step, and the
+      // inbound queue already runs one sender's messages in order.
       const convKey = String(conversation._id);
-      if (MESSAGE_DEBOUNCE_CHANNELS.has(channel)) {
+      if (MESSAGE_DEBOUNCE_CHANNELS.has(channel) && agent?.type !== 'flow') {
         await channelTurnBufferService.bufferTurn(
           convKey,
           {
@@ -455,6 +493,93 @@ class ChannelOrchestrator {
       );
       throw error;
     }
+  }
+
+  /** Agent fields the channel pipeline needs (null if it can't be loaded). */
+  async _loadAgentLite(agentId) {
+    try {
+      return (await Agent.findById(agentId).select('type opt_out organization project flow_config name').lean()) || null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Whether a platform message ID is already on the conversation. */
+  async _isAlreadyStored(conversation, messageId) {
+    if (!messageId) return false;
+    if ((conversation.messages || []).some(m => m.channel_info?.message_id === messageId)) return true;
+    // Flow agents record applied message IDs on the flow state
+    return Boolean(conversation.flow_state?.processed_message_ids?.includes?.(messageId));
+  }
+
+  /**
+   * Campaign participant for WhatsApp senders (any agent type), so consent, opt-out and
+   * variables are kept per number. Non-fatal.
+   */
+  async _linkParticipant(agent, channel, conversation, normalizedMessage) {
+    if (!agent || channel !== 'whatsapp') return null;
+    try {
+      const participantService = require('./participantService');
+      const phone = normalizedMessage.channel_metadata?.whatsapp?.phone_number || normalizedMessage.user_identifier;
+      const { participant } = await participantService.getOrCreate(agent, phone, {
+        inbound: true,
+        userIdentifier: normalizedMessage.user_identifier,
+        profileName: normalizedMessage.channel_metadata?.whatsapp?.profile_name,
+        conversationId: conversation._id,
+      });
+      if (participant && !conversation.participant) {
+        conversation.participant = participant._id;
+        await Conversation.updateOne({ _id: conversation._id }, { $set: { participant: participant._id } });
+      }
+      return participant;
+    } catch (error) {
+      console.error('[ChannelOrchestrator] Participant link failed (non-fatal):', error.message);
+      return null;
+    }
+  }
+
+  _emitMessageIn(agent, channel, conversation, participant, normalizedMessage, storedMedia) {
+    require('./eventService').emitSafe('message.in', {
+      organization: agent.organization,
+      project: agent.project,
+      agent: agent._id,
+      participant: participant?._id || null,
+      conversation: conversation._id,
+      data: {
+        channel,
+        message_id: normalizedMessage.message_id || null,
+        kind: storedMedia.length ? 'media' : normalizedMessage.channel_metadata?.whatsapp?.reply ? 'choice' : 'text',
+        reply_id: normalizedMessage.channel_metadata?.whatsapp?.reply?.id || null,
+      },
+      dedupKey: normalizedMessage.message_id ? `message.in:${channel}:${normalizedMessage.message_id}` : null,
+    });
+    storedMedia.forEach((item, i) => {
+      require('./eventService').emitSafe('media.received', {
+        organization: agent.organization,
+        project: agent.project,
+        agent: agent._id,
+        participant: participant?._id || null,
+        conversation: conversation._id,
+        data: { channel, media_id: item.file_id || null, mime_type: item.mime_type, size: item.file_size || null, stored: item.stored },
+        dedupKey: normalizedMessage.message_id ? `media.received:${channel}:${normalizedMessage.message_id}:${i}` : null,
+      });
+    });
+  }
+
+  /** Delivery status webhook: stored per message (deliveryStatusService). */
+  async _recordStatus(agentId, channel, status) {
+    const deliveryStatusService = require('./deliveryStatusService');
+    let failure = null;
+    if (status.status === 'failed') {
+      failure = await this._recordDeliveryFailure(agentId, channel, {
+        user_identifier: status.user_identifier,
+        message_id: status.message_id,
+        errors: status.errors,
+      });
+    }
+    // Throws on database errors so the inbound job is retried (recording is idempotent)
+    const delivery = await deliveryStatusService.recordStatus(agentId, channel, status);
+    return failure ? { ...failure, delivery } : { success: true, status: 'status_recorded', delivery };
   }
 
   /**
@@ -575,6 +700,9 @@ class ChannelOrchestrator {
    */
   async _prepareWelcomeMessage(agentId, channel, channelService, conversation, normalizedMessage) {
     if (channel !== 'whatsapp' || !channelService?.isEnabled?.()) return null;
+    // Flows send their own first message
+    const agentType = (await this._loadAgentLite(agentId))?.type;
+    if (agentType === 'flow') return null;
     const welcome = getActiveWelcomeMessage(channelService.config);
     if (!welcome || conversation.welcome_message_sent_at) return null;
     if ((conversation.messages || []).some(m => m.role !== 'system')) return null;
@@ -643,7 +771,7 @@ class ChannelOrchestrator {
    * Stores incoming media via the org's S3 config and (unless `interpret` is false)
    * interprets it for the agent. Failures are logged and leave whatever was stored so far.
    */
-  async _storeIncomingMedia(agentId, channel, channelService, conversation, media, { interpret = true } = {}) {
+  async _storeIncomingMedia(agentId, channel, channelService, conversation, media, { interpret = true, participantId = null, projectId = null } = {}) {
     let storedMedia = [];
     if (!media || media.length === 0 || channel === 'website') return storedMedia;
     try {
@@ -653,6 +781,8 @@ class ChannelOrchestrator {
       });
       storedMedia = await mediaStorageService.processAndStore({
         orgId: agent.organization,
+        projectId: projectId || agent.project || null,
+        participantId: participantId ? String(participantId) : null,
         agentId,
         conversationId: String(conversation._id),
         mediaItems: media,
@@ -851,6 +981,9 @@ class ChannelOrchestrator {
         channel,
         channel_metadata: normalizedMessage.channel_metadata,
         ...(options.context || {}),
+        // Server-side marker that the sender was verified by the channel webhook
+        // (a Symbol: client-supplied JSON context can never carry it)
+        [VERIFIED_CHANNEL]: channel,
       };
 
       // Include media attachment info in dynamic context so the agent knows
@@ -941,6 +1074,20 @@ class ChannelOrchestrator {
         }
       }
 
+      // Flow agents: the flow outbox delivers the messages (durable, in order, with
+      // buttons and lists) — nothing to send here
+      if (agentResponse.flow_messages !== undefined || agentResponse.duplicate) {
+        await this.updateChannelAnalytics(agentId, channel);
+        return {
+          success: true,
+          conversation_id: conversation._id,
+          response: agentResponse.response,
+          channel,
+          flow: agentResponse.flow,
+          handoff_requested: agentResponse.handoff_requested,
+        };
+      }
+
       // Send response back through the correct channel
       const platformMessageId = await this.sendResponse(
         agentId,
@@ -952,6 +1099,20 @@ class ChannelOrchestrator {
         { ...options, conversationId: conversation._id }
       );
       await this.recordPlatformMessageId(conversation._id, agentResponse.message_id, channel, platformMessageId);
+      if (platformMessageId) {
+        const agentLite = await this._loadAgentLite(agentId);
+        if (agentLite) {
+          require('./eventService').emitSafe('message.out', {
+            organization: agentLite.organization,
+            project: agentLite.project,
+            agent: agentId,
+            participant: conversation.participant || null,
+            conversation: conversation._id,
+            data: { channel, message_id: platformMessageId, kind: 'agent' },
+            dedupKey: `message.out:${channel}:${platformMessageId}`,
+          });
+        }
+      }
 
       // Update channel analytics
       await this.updateChannelAnalytics(agentId, channel);
@@ -1054,6 +1215,9 @@ class ChannelOrchestrator {
         channel,
         channel_metadata: normalizedMessage.channel_metadata,
         ...(options.context || {}),
+        // Server-side marker that the sender was verified by the channel webhook
+        // (a Symbol: client-supplied JSON context can never carry it)
+        [VERIFIED_CHANNEL]: channel,
       };
 
       // Include media attachment info in dynamic context so the agent knows

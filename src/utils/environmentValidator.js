@@ -81,6 +81,20 @@ const validateEnvironment = () => {
     }
   }
 
+  // Meta webhooks (WhatsApp / Instagram / Messenger) are verified with X-Hub-Signature-256
+  // whenever an app secret is known for them (META_APP_SECRET or the channel's app_secret)
+  if (!process.env.META_APP_SECRET && process.env.META_WEBHOOK_SIGNATURE_DISABLED !== 'true') {
+    console.warn(
+      process.env.META_WEBHOOK_SIGNATURE_REQUIRED === 'true'
+        ? '⚠️  META_APP_SECRET is not set and META_WEBHOOK_SIGNATURE_REQUIRED=true: Meta webhooks will be rejected unless the channel has its own app_secret.'
+        : 'ℹ️  META_APP_SECRET is not set: Meta webhooks are only verified for channels that have their own app_secret.'
+    );
+  }
+  if (process.env.META_WEBHOOK_SIGNATURE_DISABLED === 'true' && process.env.NODE_ENV === 'production') {
+    console.error('🚨 META_WEBHOOK_SIGNATURE_DISABLED=true is not allowed in production. Exiting for security.');
+    process.exit(1);
+  }
+
   // Test encryption functionality
   try {
     const encryptionUtil = require('./encryption');

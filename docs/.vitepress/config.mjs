@@ -61,7 +61,9 @@ export default defineConfig({
             { text: 'Tools', link: '/api/tools' },
             { text: 'Providers', link: '/api/providers' },
             { text: 'Email Attachments', link: '/api/email-attachments' },
-            { text: 'Conversation Metadata', link: '/api/conversation-metadata' }
+            { text: 'Conversation Metadata', link: '/api/conversation-metadata' },
+            { text: 'Campaign API (external)', link: '/external-campaign-api' },
+            { text: 'Flow Schema', link: '/flow-schema' }
           ]
         },
         {

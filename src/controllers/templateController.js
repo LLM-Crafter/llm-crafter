@@ -1,20 +1,9 @@
 const Template = require('../models/Template');
 const Agent = require('../models/Agent');
-const ChannelConfig = require('../models/ChannelConfig');
 const Conversation = require('../models/Conversation');
 const channelOrchestrator = require('../services/channelOrchestrator');
-const encryption = require('../utils/encryption');
-const axios = require('axios');
+const templateService = require('../services/templateService');
 
-const META_GRAPH_VERSION = 'v25.0';
-
-/**
- * Safely decrypt a value (noop if not encrypted)
- */
-function safeDecrypt(data) {
-  if (!data) return data;
-  return encryption.isEncrypted(data) ? encryption.decrypt(data) : data;
-}
 
 /**
  * Load agent + verify it belongs to the org/project in the URL
@@ -26,25 +15,6 @@ async function loadAgent(req) {
     project: projectId,
     organization: orgId,
   });
-}
-
-/**
- * Load the Meta WABA credentials for an agent.
- * Returns { accessToken, wabaId, phoneNumberId } or null.
- */
-async function getMetaCredentials(agentId) {
-  const config = await ChannelConfig.findOne({ agent: agentId });
-  if (!config?.whatsapp?.enabled || config.whatsapp.provider !== 'meta') {
-    return null;
-  }
-  const creds = config.whatsapp.credentials;
-  const wabaId = creds?.waba_id || creds?.business_account_id;
-  if (!wabaId) return null;
-  return {
-    accessToken: safeDecrypt(creds.access_token),
-    wabaId,
-    phoneNumberId: creds.phone_number_id,
-  };
 }
 
 // ─── CRUD ────────────────────────────────────────────────────────────────────
@@ -106,65 +76,11 @@ const createTemplate = async (req, res) => {
   try {
     const agent = await loadAgent(req);
     if (!agent) return res.status(404).json({ error: 'Agent not found' });
-
-    const meta = await getMetaCredentials(agent._id);
-    if (!meta) {
-      return res.status(400).json({
-        error: 'WhatsApp Meta provider not configured or waba_id missing for this agent',
-      });
-    }
-
-    // 1. Register template with Meta
-    const metaPayload = {
-      name: req.body.name,
-      language: req.body.language,
-      category: req.body.category || 'UTILITY',
-      components: req.body.components,
-    };
-
-    let metaResponse;
-    try {
-      metaResponse = await axios.post(
-        `https://graph.facebook.com/${META_GRAPH_VERSION}/${meta.wabaId}/message_templates`,
-        metaPayload,
-        {
-          headers: {
-            Authorization: `Bearer ${meta.accessToken}`,
-            'Content-Type': 'application/json',
-          },
-        }
-      );
-    } catch (err) {
-      const metaError = err.response?.data?.error;
-      return res.status(400).json({
-        error: 'Failed to register template with Meta',
-        meta_error: metaError
-          ? { code: metaError.code, message: metaError.message, error_subcode: metaError.error_subcode }
-          : { message: err.message },
-      });
-    }
-
-    // 2. Save locally
-    const template = new Template({
-      agent: agent._id,
-      organization: agent.organization,
-      name: req.body.name,
-      language: req.body.language,
-      category: req.body.category || 'UTILITY',
-      components: req.body.components,
-      channel: 'whatsapp',
-      label: req.body.label,
-      status: metaResponse.data.status || 'PENDING',
-      meta_template_id: metaResponse.data.id || null,
-    });
-
-    await template.save();
+    const template = await templateService.createTemplate(agent, req.body);
     return res.status(201).json(template);
   } catch (error) {
-    if (error.code === 11000) {
-      return res.status(409).json({
-        error: 'A template with this name and language already exists for this agent',
-      });
+    if (error instanceof templateService.TemplateError) {
+      return res.status(error.status).json({ error: error.message, code: error.code, ...(error.code === 'META_ERROR' ? { meta_error: error.details } : { details: error.details }) });
     }
     console.error('Error creating template:', error);
     return res.status(500).json({ error: 'Failed to create template' });
@@ -186,24 +102,7 @@ const deleteTemplate = async (req, res) => {
     });
     if (!template) return res.status(404).json({ error: 'Template not found' });
 
-    // Delete from Meta
-    const meta = await getMetaCredentials(agent._id);
-    if (meta) {
-      try {
-        await axios.delete(
-          `https://graph.facebook.com/${META_GRAPH_VERSION}/${meta.wabaId}/message_templates`,
-          {
-            params: { name: template.name },
-            headers: { Authorization: `Bearer ${meta.accessToken}` },
-          }
-        );
-      } catch (err) {
-        console.error('Warning: Failed to delete template from Meta:', err.response?.data || err.message);
-        // Continue with local deletion even if Meta delete fails
-      }
-    }
-
-    await Template.findByIdAndDelete(template._id);
+    await templateService.deleteTemplate(agent, template);
     return res.json({ success: true });
   } catch (error) {
     console.error('Error deleting template:', error);
@@ -221,66 +120,13 @@ const syncTemplates = async (req, res) => {
   try {
     const agent = await loadAgent(req);
     if (!agent) return res.status(404).json({ error: 'Agent not found' });
-
-    const meta = await getMetaCredentials(agent._id);
-    if (!meta) {
-      return res.status(400).json({
-        error: 'WhatsApp Meta provider not configured or waba_id missing',
-      });
-    }
-
-    // Paginate through all templates from Meta
-    let metaTemplates = [];
-    let url = `https://graph.facebook.com/${META_GRAPH_VERSION}/${meta.wabaId}/message_templates?limit=100`;
-
-    while (url) {
-      const response = await axios.get(url, {
-        headers: { Authorization: `Bearer ${meta.accessToken}` },
-      });
-      metaTemplates.push(...(response.data.data || []));
-      url = response.data.paging?.next || null;
-    }
-
-    // Update local templates
-    const localTemplates = await Template.find({ agent: agent._id });
-    const updated = [];
-
-    for (const local of localTemplates) {
-      const metaMatch = metaTemplates.find(
-        (mt) => mt.name === local.name && mt.language === local.language
-      );
-
-      if (metaMatch) {
-        const newStatus = metaMatch.status === 'APPROVED' ? 'APPROVED'
-          : metaMatch.status === 'REJECTED' ? 'REJECTED'
-          : 'PENDING';
-
-        if (local.status !== newStatus || local.meta_template_id !== metaMatch.id) {
-          local.status = newStatus;
-          local.meta_template_id = metaMatch.id;
-          await local.save();
-          updated.push({ name: local.name, language: local.language, status: newStatus });
-        }
-      }
-    }
-
-    return res.json({
-      success: true,
-      total_from_meta: metaTemplates.length,
-      local_templates: localTemplates.length,
-      updated,
-    });
+    const result = await templateService.syncTemplates(agent);
+    return res.json({ success: true, ...result });
   } catch (error) {
-    console.error('Error syncing templates:', error);
-
-    if (error.response?.data?.error) {
-      const metaError = error.response.data.error;
-      return res.status(400).json({
-        error: 'Failed to fetch templates from Meta',
-        meta_error: { code: metaError.code, message: metaError.message },
-      });
+    if (error instanceof templateService.TemplateError) {
+      return res.status(error.status).json({ error: error.message, code: error.code, meta_error: error.details });
     }
-
+    console.error('Error syncing templates:', error);
     return res.status(500).json({ error: 'Failed to sync templates' });
   }
 };
@@ -319,7 +165,8 @@ const sendTemplate = async (req, res) => {
     }
 
     // Fetch conversation
-    const conversation = await Conversation.findById(conversationId);
+    // Only this agent's conversations (never another tenant's contact)
+    const conversation = await Conversation.findOne({ _id: conversationId, agent: agent._id });
     if (!conversation) {
       return res.status(404).json({ error: 'Conversation not found' });
     }

@@ -441,6 +441,14 @@ const createAgent = async (req, res) => {
       }
     }
 
+    let optOutSettings;
+    try {
+      optOutSettings = {};
+      require('../services/optOutService').applySettings(optOutSettings, req.body.opt_out);
+    } catch (error) {
+      return res.status(400).json({ error: error.message });
+    }
+
     const agent = new Agent({
       name: req.body.name,
       description: req.body.description,
@@ -454,6 +462,7 @@ const createAgent = async (req, res) => {
       config: req.body.config || {},
       question_suggestions: questionSuggestions,
       gdpr: gdprConfig,
+      ...(optOutSettings.opt_out ? { opt_out: optOutSettings.opt_out } : {}),
       message_transformers: messageTransformers || [],
       procedures: procedures || [],
       skills: req.body.skills || [],
@@ -723,6 +732,15 @@ const updateAgent = async (req, res) => {
           }
           agent.gdpr.retention_days = days;
         }
+      }
+    }
+
+    // Opt-out keywords (off by default for non-flow agents; see services/optOutService.js)
+    if (req.body.opt_out !== undefined) {
+      try {
+        require('../services/optOutService').applySettings(agent, req.body.opt_out);
+      } catch (error) {
+        return res.status(400).json({ error: error.message });
       }
     }
 

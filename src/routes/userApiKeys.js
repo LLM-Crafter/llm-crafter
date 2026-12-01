@@ -1,4 +1,5 @@
 const express = require('express');
+const { API_KEY_SCOPES } = require('../models/UserApiKey');
 const { body } = require('express-validator');
 const router = express.Router({ mergeParams: true });
 const userApiKeyController = require('../controllers/userApiKeyController');
@@ -19,16 +20,7 @@ const createApiKeyValidation = [
     .isArray({ min: 1 })
     .withMessage('At least one scope is required')
     .custom(scopes => {
-      const validScopes = [
-        'prompts:execute',
-        'agents:read',
-        'agents:execute',
-        'agents:chat',
-        'projects:read',
-        'statistics:read',
-        'handoffs:manage',
-        'conversations:annotate',
-      ];
+      const validScopes = API_KEY_SCOPES;
       const invalidScopes = scopes.filter(
         scope => !validScopes.includes(scope)
       );
@@ -86,16 +78,7 @@ const updateApiKeyValidation = [
     .isArray({ min: 1 })
     .withMessage('At least one scope is required')
     .custom(scopes => {
-      const validScopes = [
-        'prompts:execute',
-        'agents:read',
-        'agents:execute',
-        'agents:chat',
-        'projects:read',
-        'statistics:read',
-        'handoffs:manage',
-        'conversations:annotate',
-      ];
+      const validScopes = API_KEY_SCOPES;
       const invalidScopes = scopes.filter(
         scope => !validScopes.includes(scope)
       );

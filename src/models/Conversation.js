@@ -86,7 +86,7 @@ const messageSchema = new mongoose.Schema({
   // Allows 3rd-party applications to render these messages as they please
   code: {
     type: String,
-    enum: ['HUMAN_JOINED', 'AI_JOINED', 'HANDOFF_REFUSED', 'HANDOFF_REQUESTED', 'TEMPLATE_SENT', 'ANSWER_GATE_SKIPPED'],
+    enum: ['HUMAN_JOINED', 'AI_JOINED', 'HANDOFF_REFUSED', 'HANDOFF_REQUESTED', 'TEMPLATE_SENT', 'ANSWER_GATE_SKIPPED', 'OPT_OUT', 'OPT_IN', 'FLOW_HANDOFF'],
     default: null,
   },
   // Channel-specific information for each message
@@ -105,6 +105,9 @@ const messageSchema = new mongoose.Schema({
         content_disposition: String,
         cid: String,
         stored: { type: Boolean, default: false },
+        // s3 | gridfs | none (see models/MediaAsset.js); file_id is the MediaAsset ID
+        storage: String,
+        provider_media_id: String,
         description: String,
         interpretation_status: {
           type: String,
@@ -379,6 +382,80 @@ const conversationSchema = new mongoose.Schema(
         },
       ],
     },
+    // Flow run state (flow agents, see services/flow). Modelled on procedure_state:
+    // the definition is snapshotted at start so publishing a new version never
+    // changes a running conversation.
+    flow_state: {
+      flow_id: { type: String, default: null },
+      flow_version: { type: Number, default: null },
+      snapshot: { type: mongoose.Schema.Types.Mixed, default: null },
+      status: {
+        type: String,
+        enum: ['active', 'completed', 'expired', 'handed_off', null],
+        default: null,
+      },
+      current_node: { type: String, default: null },
+      // What the current node waits for: choice | text | media | consent | ai | null
+      awaiting: { type: String, default: null },
+      locale: { type: String, default: null },
+      variables: { type: mongoose.Schema.Types.Mixed, default: {} },
+      // Re-ask counter of the current node (unexpected input)
+      retries: { type: Number, default: 0 },
+      history: [
+        {
+          _id: false,
+          node: String,
+          at: Date,
+          input: mongoose.Schema.Types.Mixed,
+          outcome: String,
+        },
+      ],
+      started_at: { type: Date, default: null },
+      last_input_at: { type: Date, default: null },
+      completed_at: { type: Date, default: null },
+      // Inbound platform message IDs already applied (idempotency on job retries)
+      processed_message_ids: { type: [String], default: [] },
+      // Messages decided by the engine and not yet confirmed sent (transactional outbox)
+      outbox: [
+        {
+          _id: false,
+          id: { type: String, required: true },
+          seq: Number,
+          message: mongoose.Schema.Types.Mixed,
+          status: { type: String, enum: ['pending', 'sending', 'sent', 'failed'], default: 'pending' },
+          attempts: { type: Number, default: 0 },
+          created_at: Date,
+          sending_at: Date,
+          sent_at: Date,
+          message_id: String,
+          error: String,
+        },
+      ],
+      outbox_seq: { type: Number, default: 0 },
+      // Results of connector / AI calls of the turn in progress, keyed by
+      // message + node + visit. A job retried after a crash reuses them instead of
+      // calling the outside API again. Cleared when the turn is saved.
+      turn_cache: { type: mongoose.Schema.Types.Mixed, default: {} },
+      // Side effects of the last saved turn not yet applied (participant updates,
+      // documents, events…). Saved with the state, applied right after, re-applied
+      // by a retried job until cleared.
+      pending_effects: { type: mongoose.Schema.Types.Mixed, default: null },
+      closed_notified_at: { type: Date, default: null },
+      ai_node_turns: { type: Number, default: 0 },
+      // Terms accepted in this run (also on the participant, when there is one)
+      consent: { type: mongoose.Schema.Types.Mixed, default: null },
+      // AI usage inside this flow run
+      ai: {
+        turns: { type: Number, default: 0 },
+        prompt_tokens: { type: Number, default: 0 },
+        completion_tokens: { type: Number, default: 0 },
+        cost: { type: Number, default: 0 },
+        // Short memory of the active ai_turn node: [{ role, content }]
+        transcript: { type: [mongoose.Schema.Types.Mixed], default: [] },
+      },
+    },
+    // Participant (campaign contact) this conversation belongs to
+    participant: { type: String, ref: 'Participant', default: null },
     // Skills active on this conversation (see Agent.skills). Stores ids only, so
     // edits to a skill apply from the next turn. Graph mode only.
     skill_state: {
@@ -522,6 +599,13 @@ conversationSchema.index({ 'metadata.last_activity': 1 });
 conversationSchema.index({ agent: 1, channel: 1, status: 1 }); // New index for channel queries
 conversationSchema.index({ channel: 1, 'metadata.last_activity': 1 }); // New index for channel analytics
 conversationSchema.index({ archived: 1 });
+conversationSchema.index({ participant: 1, created_at: -1 });
+conversationSchema.index({ 'flow_state.flow_id': 1, created_at: -1 });
+// Outbox sweeper: conversations with flow messages not yet confirmed sent
+conversationSchema.index(
+  { 'flow_state.outbox.status': 1, updated_at: 1 },
+  { partialFilterExpression: { 'flow_state.outbox.0': { $exists: true } } }
+);
 conversationSchema.index({ agent: 1, archived: 1 });
 // Conversation list (handoffController.getOrganizationConversations): agent $in [+ status],
 // sorted by last activity — lets Mongo walk the index in order instead of fetching every

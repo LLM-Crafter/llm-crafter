@@ -220,8 +220,10 @@ const takeoverConversation = async (req, res) => {
       }
 
       // Enrich with registered operator data if available
+      // Scoped to the project, so another tenant's operator with the same ID never matches
       const registeredOp = await ExternalOperator.findOne({
         external_id: external_operator.external_id,
+        ...(req.params.projectId ? { project: req.params.projectId } : {}),
       });
 
       const email = external_operator.email || registeredOp?.email || null;
@@ -362,6 +364,7 @@ const sendHumanMessage = async (req, res) => {
       // Try to look up registered operator for name/email enrichment
       const registeredOp = await ExternalOperator.findOne({
         external_id: external_operator_id,
+        ...(req.params.projectId ? { project: req.params.projectId } : {}),
       });
       handlerInfo = {
         external_operator: {

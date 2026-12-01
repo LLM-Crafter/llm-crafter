@@ -26,6 +26,7 @@ jest.mock('../src/services/channelTurnBufferService', () => ({
   hasNewerTurn: jest.fn(),
 }));
 jest.mock('../src/services/messageTransformerService', () => ({ process: jest.fn() }));
+jest.mock('../src/services/deliveryStatusService', () => ({ recordStatus: jest.fn().mockResolvedValue({}) }));
 
 const axios = require('axios');
 const Agent = require('../src/models/Agent');
@@ -86,7 +87,7 @@ const mockRes = () => {
   return res;
 };
 
-const agentDoc = { _id: AGENT_ID, hooks: [{ name: 'quelp_message_human_controlled', enabled: true }] };
+const agentDoc = { _id: AGENT_ID, hooks: [{ name: 'notify_message_human_controlled', enabled: true }] };
 
 let conversation;
 

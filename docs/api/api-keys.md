@@ -84,6 +84,7 @@ Agent Execution (Secure)
 | `statistics:read` | Read usage statistics                       |
 | `handoffs:manage` | Manage external operators and handoff actions |
 | `conversations:annotate` | Attach third-party metadata to conversations (see [Conversation Metadata](./conversation-metadata.md)) |
+| `agents:write`, `flows:read`, `flows:write`, `connectors:read`, `connectors:write`, `participants:read`, `participants:write`, `outbound:read`, `outbound:write`, `templates:read`, `templates:write`, `events:read`, `events:write`, `stats:read`, `media:read` | Campaign configuration API — see [Scopes](../external-campaign-api.md#scopes) |
 
 For keys with `conversations:annotate`, you may also set `integration_slug`
 (lowercase; `a-z`, `0-9`, `_`, `-`; max 64 chars) to fix the namespace the

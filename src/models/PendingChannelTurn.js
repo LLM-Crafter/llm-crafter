@@ -23,6 +23,8 @@ const pendingChannelTurnSchema = new mongoose.Schema(
     content: { type: String, default: '' },
     // Platform message ID of the latest buffered message (used to match reactions)
     message_id: { type: String, default: null },
+    // Every platform message ID merged into this turn (a redelivered message is not merged twice)
+    message_ids: { type: [String], default: [] },
     channel_metadata: { type: mongoose.Schema.Types.Mixed, default: {} },
     stored_media: { type: [mongoose.Schema.Types.Mixed], default: [] },
     options: { type: mongoose.Schema.Types.Mixed, default: {} },

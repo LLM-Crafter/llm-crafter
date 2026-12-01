@@ -2,6 +2,34 @@ const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 const crypto = require('crypto');
 
+/** Every scope a user API key can be granted (the single list used for validation). */
+const API_KEY_SCOPES = [
+  'prompts:execute', // Execute prompts
+  'agents:read', // Read agent configurations
+  'agents:execute', // Execute agents (generates session tokens)
+  'agents:chat', // Direct agent chat (restricted)
+  'projects:read', // Read project info
+  'statistics:read', // Read usage statistics
+  'handoffs:manage', // Manage external operators and handoff actions
+  'conversations:annotate', // Attach third-party metadata to conversations
+  // Campaign configuration API (docs/external-campaign-api.md)
+  'agents:write', // Create/update flow agents, attach channels
+  'flows:read',
+  'flows:write', // Create versions, validate, publish, roll back, simulate
+  'connectors:read',
+  'connectors:write', // CRUD connectors and actions, test actions
+  'participants:read',
+  'participants:write', // Update variables, consent, opt-out; GDPR delete
+  'outbound:read',
+  'outbound:write', // Outbound sends and single template sends
+  'templates:read',
+  'templates:write', // Create, delete, sync WhatsApp templates
+  'events:read', // Event store and participant timeline
+  'events:write', // Manage webhook subscriptions
+  'stats:read', // Campaign statistics
+  'media:read', // Download participant media
+];
+
 const userApiKeySchema = new mongoose.Schema(
   {
     _id: {
@@ -33,16 +61,7 @@ const userApiKeySchema = new mongoose.Schema(
     scopes: [
       {
         type: String,
-        enum: [
-          'prompts:execute', // Execute prompts
-          'agents:read', // Read agent configurations
-          'agents:execute', // Execute agents (generates session tokens)
-          'agents:chat', // Direct agent chat (restricted)
-          'projects:read', // Read project info
-          'statistics:read', // Read usage statistics
-          'handoffs:manage', // Manage external operators and handoff actions
-          'conversations:annotate', // Attach third-party metadata to conversations
-        ],
+        enum: API_KEY_SCOPES,
       },
     ],
 
@@ -165,3 +184,4 @@ userApiKeySchema.methods.isWithinDailyLimit = function () {
 };
 
 module.exports = mongoose.model('UserApiKey', userApiKeySchema);
+module.exports.API_KEY_SCOPES = API_KEY_SCOPES;

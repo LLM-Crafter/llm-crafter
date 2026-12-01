@@ -7,6 +7,8 @@ const channelOrchestrator = require('../services/channelOrchestrator');
 const ChannelConfig = require('../models/ChannelConfig');
 const Agent = require('../models/Agent');
 const encryption = require('../utils/encryption');
+const channelInboundService = require('../services/channelInboundService');
+const { verifyMetaRequest } = require('../utils/metaSignature');
 const {
   WhatsAppSettingsError,
   mergeWelcomeMessage,
@@ -20,6 +22,31 @@ const SHARED_WEBHOOK_ACCOUNTS = [
   { channel: 'instagram', key: 'page_id' },
   { channel: 'messenger', key: 'page_id' },
 ];
+
+/** A Cloud API payload (as opposed to Twilio's form posts). */
+const isMetaPayload = body => body?.object === 'whatsapp_business_account';
+
+/**
+ * Per-channel app secrets for the numbers in a shared webhook, on top of META_APP_SECRET.
+ * Lets a deployment where customers bring their own Meta app verify those webhooks too.
+ */
+const sharedWebhookSecrets = async body => {
+  const ids = [...new Set(
+    (body?.entry || [])
+      .flatMap(entry => entry.changes || [])
+      .map(change => change?.value?.metadata?.phone_number_id)
+      .filter(Boolean)
+  )];
+  if (ids.length === 0) return [];
+  try {
+    const configs = await ChannelConfig.find({ 'whatsapp.credentials.phone_number_id': { $in: ids } })
+      .select('whatsapp.credentials.app_secret')
+      .lean();
+    return (configs || []).map(c => c?.whatsapp?.credentials?.app_secret).filter(Boolean);
+  } catch {
+    return [];
+  }
+};
 
 /**
  * Enabled configs for an account whose agent still exists (configs left behind by
@@ -146,23 +173,53 @@ const splitWhatsAppWebhook = body => {
 };
 
 /**
- * Processes webhooks in order, in the background (never rejects). One at a time, because
- * changes in a batch can belong to the same conversation.
+ * Writes the routed webhooks to the durable inbound queue (channelInboundService), in order.
+ * Rejects if one can't be stored, so the caller answers 500 and Meta redelivers; webhooks
+ * already stored are deduplicated by message ID when that happens.
  */
-const processWhatsAppWebhooks = async (routed, ip) => {
+const enqueueWhatsAppWebhooks = async (routed, ip) => {
   for (const { agentId, body } of routed) {
-    try {
-      const result = await channelOrchestrator.handleIncomingMessage(agentId, 'whatsapp', body, {
-        ip_address: ip,
-      });
-      if (result?.conversation_id) {
-        console.log('[WhatsApp] Message processed:', result.conversation_id);
-      }
-    } catch (error) {
-      console.error('[WhatsApp] Error processing message:', error);
-    }
+    await channelInboundService.enqueueInbound({ agentId, channel: 'whatsapp', body, ip });
   }
 };
+
+/**
+ * Rejects a Meta webhook POST whose X-Hub-Signature-256 doesn't match the known app
+ * secret(s). Webhooks for which no secret is known pass unverified, unless
+ * META_WEBHOOK_SIGNATURE_REQUIRED=true.
+ * @returns {boolean} true if the request may continue
+ */
+const unverifiedWarned = new Set();
+const checkMetaSignature = async (req, res, label, loadExtraSecrets = null) => {
+  // Every known secret counts: META_APP_SECRET plus the channel's own app_secret.
+  // With none known, the webhook is accepted unverified (unless META_WEBHOOK_SIGNATURE_REQUIRED).
+  let verdict = verifyMetaRequest(req);
+  const matched = verdict.ok && verdict.reason !== 'unverified_no_app_secret'; // or check disabled
+  // Per-channel secrets are only looked up when META_APP_SECRET didn't already settle it
+  // ('missing_signature' only happens once a secret is known, so it's final)
+  if (!matched && verdict.reason !== 'missing_signature' && loadExtraSecrets) {
+    const extraSecrets = (await loadExtraSecrets()).filter(Boolean);
+    if (extraSecrets.length > 0) verdict = verifyMetaRequest(req, { extraSecrets });
+  }
+  if (verdict.ok) {
+    if (verdict.reason === 'unverified_no_app_secret' && !unverifiedWarned.has(label)) {
+      unverifiedWarned.add(label);
+      console.warn(`[${label}] Accepting Meta webhooks without signature verification: no app secret is known for them (set META_APP_SECRET or the channel's app_secret)`);
+    }
+    return true;
+  }
+  console.warn(`[${label}] Rejected webhook: ${verdict.reason}`);
+  res.status(401).json({ error: 'Invalid webhook signature', code: 'INVALID_SIGNATURE' });
+  return false;
+};
+
+/** Meta webhook fields about message templates. They carry the WABA ID, not a phone_number_id. */
+const WHATSAPP_TEMPLATE_FIELDS = new Set([
+  'message_template_status_update',
+  'template_category_update',
+  'message_template_quality_update',
+  'message_template_components_update',
+]);
 
 // ===== WEBHOOK HANDLERS =====
 
@@ -192,14 +249,33 @@ const handleWhatsAppWebhook = async (req, res) => {
       }
     }
 
-    // Handle incoming message
+    const channelConfig = await ChannelConfig.findOne({ agent: agentId })
+      .select('whatsapp.provider whatsapp.credentials.app_secret')
+      .lean();
+    // Meta signs its webhooks; Twilio and 360dialog use their own schemes
+    const provider = channelConfig?.whatsapp?.provider;
+    if (provider === 'meta' || isMetaPayload(req.body)) {
+      const ok = await checkMetaSignature(req, res, 'WhatsApp', async () => [
+        channelConfig?.whatsapp?.credentials?.app_secret,
+      ]);
+      if (!ok) return;
+    }
+
     logWhatsAppWebhook('webhook', req.body);
 
-    // Process message asynchronously
-    processWhatsAppWebhooks(
-      splitWhatsAppWebhook(req.body).map(body => ({ agentId, body })),
-      req.ip
-    );
+    // Template status/category changes are routed by WABA ID, like on the shared webhook
+    const routed = [];
+    for (const body of splitWhatsAppWebhook(req.body)) {
+      const change = body.entry?.[0]?.changes?.[0];
+      if (WHATSAPP_TEMPLATE_FIELDS.has(change?.field)) {
+        await require('../services/templateService').enqueueTemplateWebhook(body.entry[0].id, change);
+        continue;
+      }
+      routed.push({ agentId, body });
+    }
+
+    // Stored durably before answering; processed by the channel_inbound worker
+    await enqueueWhatsAppWebhooks(routed, req.ip);
 
     // Respond to webhook quickly (within 5 seconds for Meta)
     res.status(200).json({ success: true });
@@ -230,7 +306,8 @@ const handleWhatsAppSharedWebhook = async (req, res) => {
       }
     }
 
-    // Handle incoming message
+    if (!(await checkMetaSignature(req, res, 'WhatsApp', () => sharedWebhookSecrets(req.body)))) return;
+
     logWhatsAppWebhook('shared webhook', req.body);
 
     const routed = [];
@@ -239,6 +316,12 @@ const handleWhatsAppSharedWebhook = async (req, res) => {
 
       // Skipped without touching the database: history arrives in many chunks
       if (WHATSAPP_SYNC_FIELDS.has(change?.field)) continue;
+
+      // Template status/category/quality updates are routed by WABA ID (entry.id)
+      if (WHATSAPP_TEMPLATE_FIELDS.has(change?.field)) {
+        await require('../services/templateService').enqueueTemplateWebhook(body.entry[0].id, change);
+        continue;
+      }
 
       // A failure here answers 500 so Meta retries; applying it twice does no harm
       if (change?.field === 'account_update') {
@@ -267,9 +350,9 @@ const handleWhatsAppSharedWebhook = async (req, res) => {
       routed.push({ agentId, body });
     }
 
-    // Process messages asynchronously. Only started once the loop above can no longer fail,
-    // so a retried webhook can't run a message twice.
-    processWhatsAppWebhooks(routed, req.ip);
+    // Stored durably before answering. A failure answers 500 so Meta retries; the
+    // webhooks already stored are deduplicated by message ID on the retry.
+    await enqueueWhatsAppWebhooks(routed, req.ip);
 
     // Respond to webhook quickly (within 5 seconds for Meta)
     res.status(200).json({ success: true });
@@ -361,6 +444,9 @@ const handleInstagramWebhook = async (req, res) => {
       }
     }
 
+    // Meta signs Instagram/Messenger webhooks with the app secret too
+    if (!(await checkMetaSignature(req, res, 'Instagram'))) return;
+
     // Handle incoming message
     console.log(
       '[Instagram] Received webhook:',
@@ -448,6 +534,9 @@ const handleMessengerWebhook = async (req, res) => {
         return res.status(403).send('Verification failed');
       }
     }
+
+    // Meta signs Instagram/Messenger webhooks with the app secret too
+    if (!(await checkMetaSignature(req, res, 'Messenger'))) return;
 
     // Handle incoming message
     console.log(
@@ -644,6 +733,13 @@ const updateChannelConfig = async (req, res) => {
         } else {
           channelConfig.whatsapp.credentials.api_key = incomingCreds.api_key;
         }
+      }
+
+      // Meta app secret for webhook signature verification (customer-owned Meta app)
+      if (incomingCreds.app_secret) {
+        channelConfig.whatsapp.credentials.app_secret = encryption.isEncrypted(incomingCreds.app_secret)
+          ? incomingCreds.app_secret
+          : encryption.encrypt(incomingCreds.app_secret);
       }
 
       if (incomingCreds.phone_number_id) {

@@ -138,12 +138,15 @@ class AttachmentProcessingService {
 
     const results = [];
     for (const item of storedMedia || []) {
-      if (!item.stored || !item.url) {
+      if (!item.stored || (!item.url && !item.file_id)) {
         results.push(item);
         continue;
       }
       try {
-        const buffer = await mediaStorageService.getBuffer(agent.organization, item.url);
+        // S3 items carry their key in `url`; GridFS items only have the MediaAsset ID
+        const buffer = item.url
+          ? await mediaStorageService.getBuffer(agent.organization, item.url)
+          : (await require('./mediaAssetService').getContent(String(item.file_id))).buffer;
         const interpretation = await this.interpretBuffer(agent, buffer, {
           type: item.type,
           mime_type: item.mime_type,

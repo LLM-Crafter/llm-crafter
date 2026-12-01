@@ -3,20 +3,13 @@ const router = express.Router();
 const externalOperatorController = require('../controllers/externalOperatorController');
 const { apiKeyAuth } = require('../middleware/apiKeyAuth');
 const { generalLimiter } = require('../middleware/rateLimiting');
+const { requireTenant } = require('../middleware/tenantScope');
 
 // All routes use API key auth with handoff scope
 const authMiddleware = apiKeyAuth(['handoffs:manage']);
 
-// Middleware to validate project access for API keys
-const validateProjectAccess = (req, res, next) => {
-  if (req.apiKey && !req.apiKey.canAccessProject(req.params.projectId)) {
-    return res.status(403).json({
-      error: 'Access denied to this project',
-      code: 'PROJECT_ACCESS_DENIED',
-    });
-  }
-  next();
-};
+// Org/project of the URL must be the API key's (see middleware/tenantScope.js)
+const validateProjectAccess = requireTenant();
 
 // Register or update an external operator
 router.put(
