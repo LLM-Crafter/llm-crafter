@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Item 3 — connectors against a mock outside API (tests/support/mockOutsideApi.js):
+ * Connectors against a mock outside API (tests/support/mockOutsideApi.js):
  * OAuth2 client credentials (JWT access tokens) with caching and refresh,
  * multipart file upload, response/error mapping, retries, timeouts, URL safety.
  */

@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Item 6 — outbound engine: audiences, quiet hours and schedules, template
+ * Outbound engine: audiences, quiet hours and schedules, template
  * components, send-once queueing, throttled/retried sends, delivery statuses
  * with pricing, and triggered notifications from the connector trigger.
  */

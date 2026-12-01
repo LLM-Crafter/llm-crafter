@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Item 8 — event store and signed webhook delivery (with retries and dedup).
+ * Event store and signed webhook delivery (with retries and dedup).
  */
 
 // The test webhook receiver listens on localhost over http

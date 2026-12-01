@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Item 0 — security groundwork: Meta webhook signatures, signed Crafter
+ * Security groundwork: Meta webhook signatures, signed Crafter
  * webhooks with replay protection, tenant scoping, TLS, tool secret encryption.
  */
 
@@ -268,26 +268,6 @@ describe('api_caller secrets', () => {
     const twice = encryptToolParameters(once);
     expect(twice.changed).toBe(false);
     expect(twice.parameters.authentication.token).toBe('enc:plain-token');
-  });
-
-  test('the startup migration drops the old cross-tenant participants index, once', async () => {
-    const mongoose = require('mongoose');
-    const { dropLegacyParticipantIndex } = require('../src/services/startupMigrations');
-    let indexes = [
-      { name: '_id_', key: { _id: 1 } },
-      { name: 'campaign_key_1_phone_1', key: { campaign_key: 1, phone: 1 }, unique: true },
-      { name: 'organization_1_project_1_campaign_key_1_phone_1', key: { organization: 1, project: 1, campaign_key: 1, phone: 1 }, unique: true },
-    ];
-    const dropIndex = jest.fn(async name => { indexes = indexes.filter(i => i.name !== name); });
-    const spy = jest.spyOn(mongoose.connection, 'collection').mockReturnValue({ indexes: async () => indexes, dropIndex });
-    try {
-      expect(await dropLegacyParticipantIndex()).toBe(true);
-      expect(dropIndex).toHaveBeenCalledWith('campaign_key_1_phone_1');
-      expect(await dropLegacyParticipantIndex()).toBe(false);
-      expect(dropIndex).toHaveBeenCalledTimes(1);
-    } finally {
-      spy.mockRestore();
-    }
   });
 
   test('the startup migration drops the legacy { project, name, language } template indexes', async () => {

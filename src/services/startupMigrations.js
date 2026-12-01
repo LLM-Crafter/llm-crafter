@@ -10,31 +10,6 @@ const mongoose = require('mongoose');
 const { encryptPlaintextToolSecrets } = require('./toolSecretsMigration');
 
 /**
- * Participants used to be unique per { campaign_key, phone }, shared across
- * organizations. The identity is now { organization, project, campaign_key, phone }
- * (models/Participant.js); the old unique index would still reject the same phone
- * and campaign key in two tenants, so it's dropped.
- */
-async function dropLegacyParticipantIndex() {
-  const collection = mongoose.connection.collection('participants');
-  let indexes;
-  try {
-    indexes = await collection.indexes();
-  } catch (error) {
-    if (error.codeName === 'NamespaceNotFound' || error.code === 26) {return false;} // no collection yet
-    throw error;
-  }
-  const legacy = indexes.find(i => i.unique && JSON.stringify(i.key) === JSON.stringify({ campaign_key: 1, phone: 1 }));
-  if (!legacy) {return false;}
-  try {
-    await collection.dropIndex(legacy.name);
-  } catch (error) {
-    if (error.codeName !== 'IndexNotFound' && error.code !== 27) {throw error;} // another instance dropped it
-  }
-  return true;
-}
-
-/**
  * Templates are unique per { agent, name, language } (models/Template.js). Some
  * databases still carry a unique { project, name, language } index from an early
  * template schema; templates have no `project` field, so it made every name +
@@ -82,12 +57,6 @@ const STEPS = [
     }
   },
   {
-    name: 'participants: drop the cross-tenant { campaign_key, phone } index',
-    run: async () => {
-      if (await dropLegacyParticipantIndex()) {console.log('🧹 Dropped the legacy participants { campaign_key, phone } index');}
-    }
-  },
-  {
     name: 'agents: encrypt plaintext api_caller secrets',
     run: async () => {
       const { migrated } = await encryptPlaintextToolSecrets();
@@ -106,4 +75,4 @@ async function runStartupMigrations() {
   }
 }
 
-module.exports = { runStartupMigrations, dropLegacyParticipantIndex, dropLegacyTemplateIndexes };
+module.exports = { runStartupMigrations, dropLegacyTemplateIndexes };

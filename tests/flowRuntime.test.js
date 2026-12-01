@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Durable flow processing (item 0.6 / manual check 9): a message is applied
+ * Durable flow processing: a message is applied
  * once, an outside call is not repeated after a crash, the outbox sends each
  * message once and reconciles sends interrupted by a crash.
  */

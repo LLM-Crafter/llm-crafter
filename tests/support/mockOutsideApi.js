@@ -124,53 +124,6 @@ function createMockOutsideApi() {
   });
   app.use('/v1', v1);
 
-  /**
-   * Manual checks: validate / reject a document and tell Crafter through the
-   * connector's inbound trigger (signed with the inbound secret).
-   *   POST /admin/documents/:docId/status  { status: 'validated'|'rejected', reason?, points?, goal?, new_event? }
-   * Needs state.trigger = { url, secret, agentId } (see docs/campaign-manual-checks.md).
-   */
-  app.post('/admin/documents/:docId/status', express.json(), async (req, res) => {
-    const entry = Object.entries(state.documents).find(([, list]) => list.some(d => d.id === req.params.docId));
-    if (!entry) return res.status(404).json({ error: 'unknown document' });
-    const [phone, list] = entry;
-    const doc = list.find(d => d.id === req.params.docId);
-    doc.status = req.body.status || 'validated';
-    doc.reason = req.body.reason || null;
-    if (req.body.points !== undefined) state.points[phone] = { points: req.body.points, goal: req.body.goal ?? 10 };
-    if (!state.trigger?.url) return res.json({ document: doc, trigger: 'not configured' });
-    const payload = JSON.stringify({
-      // Same document + status → same event ID, so repeating the call tests Crafter's dedup;
-      // pass { "new_event": true } to force a fresh event
-      id: `evt-${doc.id}-${doc.status}${req.body.new_event ? `-${Date.now()}` : ''}`,
-      event: 'document_status_changed',
-      agent_id: state.trigger.agentId || undefined,
-      member: { phone, ...(state.points[phone] || {}) },
-      document: { id: doc.id, status: doc.status, reason: doc.reason },
-    });
-    const { signPayload } = require('../../src/utils/webhookSigning');
-    const response = await fetch(state.trigger.url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...signPayload(state.trigger.secret, payload) },
-      body: payload,
-    });
-    return res.json({ document: doc, trigger: { status: response.status, body: await response.json().catch(() => null) } });
-  });
-  // Fault injection for the manual checks (token refresh, crash mid-call, retries)
-  app.post('/admin/revoke-tokens', (_req, res) => {
-    state.revokedBefore = state.tokensIssued;
-    res.json({ revoked_through: state.revokedBefore });
-  });
-  app.post('/admin/slow', express.json(), (req, res) => {
-    state.slowMs = Number(req.body?.ms) || 0;
-    res.json({ slow_ms: state.slowMs });
-  });
-  app.post('/admin/fail-next', express.json(), (req, res) => {
-    state.failNext = Number(req.body?.count) || 0;
-    res.json({ fail_next: state.failNext });
-  });
-  app.get('/admin/state', (_req, res) => res.json({ documents: state.documents, consents: state.consents, points: state.points, uploads: state.uploads.map(u => ({ ...u, idempotencyKey: undefined })) }));
-
   const server = http.createServer(app);
   return {
     state,

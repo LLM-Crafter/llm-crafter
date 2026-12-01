@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Item 6 — opt-out in every channel mode, before the ignored/human checks and
+ * Opt-out in every channel mode, before the ignored/human checks and
  * outside the debounce buffer; flow agents are never debounced.
  */
 

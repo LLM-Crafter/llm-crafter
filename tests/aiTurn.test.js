@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Item 2 — ai_turn rules enforced by the engine, not the prompt:
+ * ai_turn rules enforced by the engine, not the prompt:
  * only listed tools run, identity inputs are fixed, statuses/points need a
  * tool result (grounding guard), the model leaves only through declared exits.
  */

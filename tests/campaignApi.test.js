@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Item 7 — the external campaign API over HTTP (real API-key auth and routing,
+ * The external campaign API over HTTP (real API-key auth and routing,
  * mocked models): scopes, tenant isolation (another org's resources are refused
  * for every resource type), and the main configuration paths.
  */
