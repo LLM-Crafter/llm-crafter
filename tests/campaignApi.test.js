@@ -397,3 +397,69 @@ describe('configuring a campaign through the API only', () => {
     expect(cost.body.data.currency).toBe('EUR');
   });
 });
+
+describe('marketing consent through the API', () => {
+  const marketingEvents = () => models.Event.docs.filter(e => e.type === 'consent.marketing_changed');
+  const seedParticipant = (consent = {}) =>
+    models.Participant.seed({ _id: 'part-a', organization: A.org, project: A.project, agent: 'agent-a', phone: '+447700900001', deleted_at: null, consent, opt_out: { status: false }, variables: {} });
+
+  test('PATCH consent.marketing records source api and the version, and emits consent.marketing_changed on change only', async () => {
+    seedParticipant();
+    const granted = await call('PATCH', `${base()}/participants/part-a`, { body: { consent: { marketing: true, marketing_version: 'news-v2' } } });
+    expect(granted.status).toBe(200);
+    expect(granted.body.data.consent).toMatchObject({ marketing: true, marketing_source: 'api', marketing_version: 'news-v2' });
+    expect(marketingEvents()).toHaveLength(1);
+    expect(marketingEvents()[0].data).toMatchObject({ marketing: true, change: 'granted', source: 'api', version: 'news-v2' });
+
+    await call('PATCH', `${base()}/participants/part-a`, { body: { consent: { marketing: true } } });
+    expect(marketingEvents()).toHaveLength(1);
+
+    await call('PATCH', `${base()}/participants/part-a`, { body: { consent: { marketing: false } } });
+    expect(marketingEvents().map(e => e.data.change)).toEqual(['granted', 'withdrawn']);
+
+    const bad = await call('PATCH', `${base()}/participants/part-a`, { body: { consent: { marketing: 'yes' } } });
+    expect(bad.status).toBe(400);
+  });
+
+  test('PATCH opt_out: true also withdraws the marketing consent (source opt_out)', async () => {
+    seedParticipant({ marketing: true, marketing_at: new Date(), marketing_source: 'api' });
+    const res = await call('PATCH', `${base()}/participants/part-a`, { body: { opt_out: true } });
+    expect(res.body.data.opt_out.status).toBe(true);
+    expect(res.body.data.consent).toMatchObject({ marketing: false, marketing_source: 'opt_out' });
+    expect(marketingEvents()[0].data).toMatchObject({ marketing: false, change: 'withdrawn', source: 'opt_out' });
+    expect(models.Event.docs.some(e => e.type === 'opt_out')).toBe(true);
+  });
+
+  test('simulate shows the marketing button, the effects and consent.marketing_changed', async () => {
+    await call('POST', `${base()}/connectors`, { body: connectorDef });
+    const def = JSON.parse(JSON.stringify(contest));
+    Object.assign(def.nodes.find(n => n.id === 'consent'), {
+      marketing: 'optional',
+      marketing_notice: { 'en-GB': 'Tap "I accept + news" to also get club news.', 'fr-FR': 'Touchez « J\'accepte + infos » pour recevoir les actualités du club.' },
+      marketing_accept: { title: { 'en-GB': 'I accept + news', 'fr-FR': 'J\'accepte + infos' } },
+      marketing_notice_version: 'news-v1',
+    });
+    const flow = await call('POST', `${base()}/flows`, { body: { name: 'Sim', definition: def } });
+    const sim = await call('POST', `${base()}/flows/${flow.body.data.id}/simulate`, {
+      body: {
+        now: '2027-07-15T10:00:00Z',
+        participant: { phone: '+447700900001' },
+        inputs: [{ text: 'hi' }, { choice: 'accept_marketing' }],
+        connector_mocks: { 'club_api.check_consent': { status: 404, data: { accepted: false } } },
+      },
+    });
+    expect(sim.status).toBe(200);
+    expect(sim.body.data.validation.valid).toBe(true);
+    const [first, second] = sim.body.data.transcript;
+    expect(first.messages[0].buttons.map(b => b.id)).toEqual(['accept_terms', 'accept_marketing', 'decline_terms']);
+    expect(first.messages[0].text_preview).toContain('club news');
+    expect(first.effects.marketing_asked).toBe(true);
+    expect(second.effects.consent).toMatchObject({ terms_version: '2027-05', source: 'flow' });
+    expect(second.effects.marketing).toMatchObject({ value: true, version: 'news-v1', mode: 'optional', source: 'flow:simulation:consent' });
+    expect(second.events.find(e => e.type === 'consent.accepted')).toMatchObject({ marketing: true, marketing_mode: 'optional' });
+    expect(second.events.find(e => e.type === 'consent.marketing_changed')).toMatchObject({ marketing: true, change: 'granted' });
+    expect(sim.body.data.final.participant.consent).toMatchObject({ marketing: true, marketing_version: 'news-v1' });
+    const record = sim.body.data.connector_calls.find(c => c.action === 'record_consent');
+    expect(record.inputs).toMatchObject({ marketing: true });
+  });
+});

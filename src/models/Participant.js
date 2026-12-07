@@ -41,9 +41,19 @@ const participantSchema = new mongoose.Schema(
       terms_accepted_at: { type: Date, default: null },
       // Where consent was recorded: 'flow', 'api', 'connector'
       terms_source: { type: String, default: null },
+      // Marketing consent (marketing templates only go to participants with true).
+      // marketing_at is null until a choice was recorded (unknown).
       marketing: { type: Boolean, default: false },
       marketing_at: { type: Date, default: null },
+      // 'flow:<flow_id>:<node_id>', 'connector:<flow_id>:<node_id>', 'api', 'opt_out'
       marketing_source: { type: String, default: null },
+      // Version of the text the participant agreed to (consent_gate marketing_notice_version,
+      // or the terms version for a combined gate)
+      marketing_version: { type: String, default: null },
+      // consent_gate marketing mode that recorded it: combined | optional (null otherwise)
+      marketing_mode: { type: String, default: null },
+      // Last time a consent_gate offered marketing (for ask_again_after_days)
+      marketing_asked_at: { type: Date, default: null },
     },
 
     opt_out: {

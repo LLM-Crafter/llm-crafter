@@ -43,6 +43,7 @@ const EVENT_TYPES = [
   'flow.error',
   'consent.accepted',
   'consent.declined',
+  'consent.marketing_changed',
   'api_call.succeeded',
   'api_call.failed',
   'media.received',

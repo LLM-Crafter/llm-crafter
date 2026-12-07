@@ -308,3 +308,59 @@ describe('participants are scoped to their tenant', () => {
     expect(String((await participantService.findByPhone(b, '+447700900001'))._id)).toBe(String(pb._id));
   });
 });
+
+describe('marketing consent from a consent_gate', () => {
+  const withMarketing = gate => {
+    const def = JSON.parse(JSON.stringify(contest));
+    Object.assign(def.nodes.find(n => n.id === 'consent'), gate);
+    FlowVersion.reset();
+    FlowVersion.seed({ flow: 'flow-1', version: 1, definition: def });
+  };
+  const marketingEvents = () => eventService.emitSafe.mock.calls.filter(([type]) => type === 'consent.marketing_changed');
+
+  test('"I accept + news" stores marketing with time, version, source and mode, and emits consent.marketing_changed once', async () => {
+    withMarketing({ marketing: 'optional', marketing_notice: { 'en-GB': 'Also get club news?', 'fr-FR': 'Recevoir les actualités du club ?' }, marketing_notice_version: 'news-v1' });
+    const first = await turn('hi', 'wamid.1');
+    expect(first.flow_messages[0].buttons.map(b => b.id)).toEqual(['accept_terms', 'accept_marketing', 'decline_terms']);
+    expect(Participant.docs[0].consent.marketing_asked_at).toBeInstanceOf(Date);
+
+    await tap('accept_marketing', 'wamid.2');
+    const consent = Participant.docs[0].consent;
+    expect(consent).toMatchObject({
+      terms_version: '2027-05',
+      marketing: true,
+      marketing_source: 'flow:flow-1:consent',
+      marketing_version: 'news-v1',
+      marketing_mode: 'optional',
+    });
+    expect(consent.marketing_at).toBeInstanceOf(Date);
+    expect(marketingEvents()).toHaveLength(1);
+    expect(marketingEvents()[0][1]).toMatchObject({
+      participant: Participant.docs[0]._id,
+      conversation: 'conv-1',
+      flow: 'flow-1',
+      data: { marketing: true, change: 'granted', source: 'flow:flow-1:consent', mode: 'optional', version: 'news-v1' },
+    });
+    const accepted = eventService.emit.mock.calls.find(([type]) => type === 'consent.accepted');
+    expect(accepted[1].data).toMatchObject({ marketing: true, marketing_mode: 'optional' });
+    // record_action got the marketing input
+    const record = connectorService.executeAction.mock.calls.find(([, action]) => action === 'record_consent');
+    expect(record[2]).toMatchObject({ terms_version: '2027-05', marketing: true });
+  });
+
+  test('"I accept" on a fresh participant records false without a change event', async () => {
+    withMarketing({ marketing: 'optional', marketing_notice: 'Also get club news?' });
+    await turn('hi', 'wamid.1');
+    await tap('accept_terms', 'wamid.2');
+    expect(Participant.docs[0].consent).toMatchObject({ marketing: false, marketing_source: 'flow:flow-1:consent' });
+    expect(Participant.docs[0].consent.marketing_at).toBeInstanceOf(Date);
+    expect(marketingEvents()).toHaveLength(0);
+  });
+
+  test('"none" leaves the marketing consent alone', async () => {
+    await turn('hi', 'wamid.1');
+    await tap('accept_terms', 'wamid.2');
+    expect(Participant.docs[0].consent.marketing_at).toBeFalsy();
+    expect(marketingEvents()).toHaveLength(0);
+  });
+});

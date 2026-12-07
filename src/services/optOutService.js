@@ -9,7 +9,8 @@
  * opt-out is never merged into another message, answered by the LLM, or left
  * for an operator. A match:
  *   1. stores the message (and a system message with code OPT_OUT),
- *   2. marks the participant opted out (excluded from every outbound send),
+ *   2. marks the participant opted out (excluded from every outbound send) and
+ *      sets consent.marketing = false (source opt_out),
  *   3. sends a confirmation directly on the channel,
  *   4. emits `opt_out`.
  *
@@ -160,6 +161,16 @@ async function handle({ agent, channel, channelService, conversation, participan
       source: detection.source,
       channelMode: mode,
     });
+    // Opting out also withdraws the marketing consent; opting back in doesn't restore it
+    // (the participant agrees again through a consent_gate or the API)
+    if (detection.action === 'opt_out') {
+      updated =
+        (await participantService.setMarketingConsent(updated || participant, false, 'opt_out', {
+          agent: agent._id,
+          conversation: conversation._id,
+          dedupKey: normalized.message_id ? `marketing:opt_out:${channel}:${normalized.message_id}` : null,
+        })) || updated;
+    }
   }
 
   const c = config(agent);

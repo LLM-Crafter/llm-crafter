@@ -11,7 +11,9 @@
  *     messages,           // channel-neutral outgoing messages, in order
  *     events,             // [{ type, data }] to emit
  *     participantPatch,   // participant variables to merge
- *     consent,            // { terms_version, marketing? } to record, or null
+ *     consent,            // { terms_version, source, node_id } terms consent to record, or null
+ *     marketing,          // { value, version, source, mode, node_id } marketing consent to record, or null
+ *     marketingAsked,     // true when marketing was offered this turn (consent.marketing_asked_at)
  *     documents,          // [{ media_id, external_ref, status, data, node_id }]
  *     forwardedMedia,     // media IDs an api_call delivered (delete-after-forward)
  *     receivedMedia,      // media IDs accepted by collect_media
@@ -63,6 +65,21 @@ function mimeAllowed(mime, allowed) {
     return r === m;
   });
 }
+
+const MARKETING_MODES = ['none', 'combined', 'optional'];
+
+/** consent_gate `marketing`: none (default) | combined | optional. */
+function marketingMode(node) {
+  return MARKETING_MODES.includes(node.marketing) ? node.marketing : 'none';
+}
+
+/** How an `optional` gate offers marketing: a second accept button (default) or a question after acceptance. */
+function marketingAsk(node) {
+  return node.marketing_ask === 'question' ? 'question' : 'button';
+}
+
+const isYes = value => value === true || value === 'true' || value === 'accepted';
+const timeOf = value => (value ? new Date(value).getTime() || 0 : 0);
 
 function nodesById(definition) {
   const map = new Map();
@@ -139,6 +156,8 @@ class FlowEngine {
     this.events = [];
     this.participantPatch = {};
     this.consent = null;
+    this.marketingConsent = null;
+    this.marketingAsked = false;
     this.documents = [];
     this.forwardedMedia = [];
     this.receivedMedia = [];
@@ -171,7 +190,8 @@ class FlowEngine {
         phone: this.participant?.phone || null,
         profile_name: this.participant?.profile_name || null,
         locale: this.locale,
-        consent: this.participant?.consent || {},
+        // Chats without a participant record: the consent kept on the run
+        consent: this.participant?.consent || this.state?.consent || {},
         document_counts: this.participant?.document_counts || {},
         variables: this.participantVariables(),
       },
@@ -260,6 +280,8 @@ class FlowEngine {
       events: this.events,
       participantPatch: this.participantPatch,
       consent: this.consent,
+      marketing: this.marketingConsent,
+      marketingAsked: this.marketingAsked,
       documents: this.documents,
       forwardedMedia: this.forwardedMedia,
       receivedMedia: this.receivedMedia,
@@ -553,40 +575,56 @@ class FlowEngine {
       accepted?.terms_accepted_at && (!node.terms_version || accepted.terms_version === node.terms_version);
     if (alreadyAccepted && node.skip_if_accepted !== false) {
       this.recordHistory(node.id, null, 'already_accepted');
-      return node.next || null;
+      return this.marketingOfferDue(node) ? this.askMarketing(node) : node.next || null;
     }
 
-    // The outside system may already hold the consent
+    // The outside system may already hold the consent (and the marketing consent)
     if (node.check_action) {
       const res = await this.callAction(node, node.check_action, 'check');
       const value = res.ok ? jsonPath.query(res.data, node.check_action.accepted_path || '$.accepted') : false;
-      if (res.ok && (value === true || value === 'true' || value === 'accepted')) {
-        this.recordConsent(node, 'connector');
-        return node.next || null;
+      if (res.ok && isYes(value)) {
+        const marketingPath = node.check_action.marketing_accepted_path;
+        const marketing = marketingPath && isYes(jsonPath.query(res.data, marketingPath)) ? true : undefined;
+        this.recordConsent(node, 'connector', { marketing });
+        return this.marketingOfferDue(node) ? this.askMarketing(node) : node.next || null;
       }
     }
 
+    const mode = marketingMode(node);
+    const offerButton = mode === 'optional' && marketingAsk(node) === 'button';
+    const notice = mode === 'combined' || offerButton ? this.renderText(node.marketing_notice) : '';
+    const decline = node.decline;
     this.push(
       {
         type: 'buttons',
-        body: this.renderText(node.text),
+        body: [this.renderText(node.text), notice].filter(t => t && t.trim()).join('\n\n'),
         header: node.header ? this.renderText(node.header) : undefined,
         footer: node.footer ? this.renderText(node.footer) : undefined,
         buttons: [
           { id: node.accept?.id || 'accept_terms', title: this.renderText(node.accept?.title || { [this.defaultLocale]: 'I accept' }) },
-          ...(node.decline ? [{ id: node.decline.id || 'decline_terms', title: this.renderText(node.decline.title) }] : []),
+          ...(offerButton ? [this.marketingButton(node, 'accept')] : []),
+          ...(decline ? [{ id: decline.id || 'decline_terms', title: this.renderText(decline.title) }] : []),
         ],
       },
       node
     );
+    if (offerButton) this.marketingAsked = true;
     if (node.terms_url) this.pushText(`${this.renderText(node.terms_url_label || '')} ${node.terms_url}`.trim(), node);
     this.state.awaiting = 'consent';
     return WAIT;
   }
 
-  recordConsent(node, source) {
+  /**
+   * Records the terms consent. `marketing` (true/false) also records the marketing
+   * consent; undefined leaves it as it is.
+   */
+  recordConsent(node, source, { marketing } = {}) {
+    if (marketing !== undefined) this.recordMarketing(node, marketing, source === 'connector' ? 'connector' : 'flow');
+    const marketingNow = this.currentMarketing();
     this.consent = { terms_version: node.terms_version || null, source, node_id: node.id };
-    if (this.state) this.state.consent = { terms_version: node.terms_version || null, accepted_at: this.now, source };
+    if (this.state) {
+      this.state.consent = { terms_version: node.terms_version || null, accepted_at: this.now, source, node_id: node.id, marketing: marketingNow };
+    }
     if (this.participant) {
       this.participant.consent = {
         ...(this.participant.consent || {}),
@@ -594,7 +632,94 @@ class FlowEngine {
         terms_accepted_at: this.now,
       };
     }
-    this.emit('consent.accepted', { node: node.id, terms_version: node.terms_version || null, source });
+    this.emit('consent.accepted', {
+      node: node.id,
+      terms_version: node.terms_version || null,
+      source,
+      marketing: marketingNow,
+      marketing_mode: marketingMode(node),
+    });
+  }
+
+  /** Marketing consent effect: applied (and `consent.marketing_changed` emitted) by the runtime. */
+  recordMarketing(node, value, via = 'flow') {
+    const mode = marketingMode(node);
+    const at = this.now;
+    this.marketingConsent = {
+      value: Boolean(value),
+      version: (mode === 'combined' ? node.terms_version : node.marketing_notice_version) || null,
+      source: `${via}:${this.flowId || 'flow'}:${node.id}`,
+      mode,
+      node_id: node.id,
+    };
+    if (this.participant) {
+      this.participant.consent = {
+        ...(this.participant.consent || {}),
+        marketing: Boolean(value),
+        marketing_at: at,
+        marketing_source: this.marketingConsent.source,
+        marketing_version: this.marketingConsent.version,
+        marketing_mode: mode,
+      };
+    }
+    if (this.state) this.state.consent = { ...(this.state.consent || {}), marketing: Boolean(value) };
+  }
+
+  /** The participant's marketing consent (the run's, for chats without a participant record). */
+  currentMarketing() {
+    const c = this.participant ? this.participant.consent : this.state?.consent;
+    return c?.marketing === true;
+  }
+
+  /**
+   * A returning participant (terms accepted, no marketing consent) is offered
+   * marketing again by an `optional` gate once `ask_again_after_days` have passed
+   * since it was last offered or answered. Without the option: never.
+   */
+  marketingOfferDue(node) {
+    if (marketingMode(node) !== 'optional' || !this.participant) return false;
+    const days = Number(node.ask_again_after_days);
+    if (!(days > 0)) return false;
+    const c = this.participant.consent || {};
+    if (c.marketing === true) return false;
+    const last = Math.max(timeOf(c.marketing_asked_at), timeOf(c.marketing_at));
+    return !last || this.now.getTime() - last >= days * 24 * 3600 * 1000;
+  }
+
+  marketingButton(node, which) {
+    const question = marketingAsk(node) === 'question';
+    const spec = which === 'accept' ? node.marketing_accept : node.marketing_decline;
+    const defaults =
+      which === 'accept'
+        ? { id: 'accept_marketing', title: question ? 'Yes, please' : 'I accept + news' }
+        : { id: 'decline_marketing', title: 'No, thanks' };
+    return { id: spec?.id || defaults.id, title: this.renderText(spec?.title || { [this.defaultLocale]: defaults.title }) };
+  }
+
+  /** The yes/no marketing question (after acceptance, or when re-offering). Never blocks the flow. */
+  askMarketing(node) {
+    this.push(
+      {
+        type: 'buttons',
+        body: this.renderText(node.marketing_notice),
+        buttons: [this.marketingButton(node, 'accept'), this.marketingButton(node, 'decline')],
+      },
+      node
+    );
+    this.marketingAsked = true;
+    this.recordHistory(node.id, null, 'marketing_offered');
+    this.state.awaiting = 'marketing';
+    return WAIT;
+  }
+
+  /** record_action, then on to `next`. */
+  async finishConsentGate(node) {
+    if (node.record_action) {
+      // Combined/optional gates pass the marketing choice to the outside system too
+      const extra = marketingMode(node) === 'none' ? {} : { marketing: this.currentMarketing() };
+      await this.callAction(node, node.record_action, 'record', extra);
+    }
+    await this.enter(node.next);
   }
 
   applyAssignments(assignments) {
@@ -632,9 +757,10 @@ class FlowEngine {
     }
   }
 
-  async callAction(node, spec, purpose = 'call') {
+  async callAction(node, spec, purpose = 'call', extraInputs = {}) {
     const visit = this.visit(`${node.id}:${purpose}`);
-    const inputs = valueTemplate.render(spec.inputs || {}, this.view());
+    // Inputs the node sets win over the engine's extra inputs
+    const inputs = { ...extraInputs, ...valueTemplate.render(spec.inputs || {}, this.view()) };
     return this.effects.callAction({
       nodeId: node.id,
       purpose,
@@ -900,20 +1026,39 @@ class FlowEngine {
     await this.enter(node.next);
   }
 
+  /** Whether the input is a tap on `id` or one of the typed `aliases`. */
+  matchesConsentOption(input, id, aliases) {
+    if (input.kind === 'choice') return input.choice?.id === id;
+    if (input.kind !== 'text') return false;
+    const typed = normalizeKeyword(input.text);
+    return Boolean(typed) && resolveList(aliases, this.locale, this.defaultLocale).map(normalizeKeyword).includes(typed);
+  }
+
   async deliverConsent(node, input) {
+    if (this.state.awaiting === 'marketing') return this.deliverMarketing(node, input);
+
+    const mode = marketingMode(node);
+    const ask = marketingAsk(node);
     const acceptId = node.accept?.id || 'accept_terms';
     const declineId = node.decline?.id || 'decline_terms';
-    const typed = input.kind === 'text' ? normalizeKeyword(input.text) : null;
-    const acceptAliases = resolveList(node.accept?.aliases, this.locale, this.defaultLocale).map(normalizeKeyword);
-    const declineAliases = resolveList(node.decline?.aliases, this.locale, this.defaultLocale).map(normalizeKeyword);
-    const accepted = (input.kind === 'choice' && input.choice?.id === acceptId) || (typed && acceptAliases.includes(typed));
-    const declined = node.decline && ((input.kind === 'choice' && input.choice?.id === declineId) || (typed && declineAliases.includes(typed)));
+    const marketingId = this.marketingButton(node, 'accept').id;
+    const acceptedWithMarketing =
+      mode === 'optional' && ask === 'button' && this.matchesConsentOption(input, marketingId, node.marketing_accept?.aliases);
+    const accepted = acceptedWithMarketing || this.matchesConsentOption(input, acceptId, node.accept?.aliases);
+    const declined = node.decline && this.matchesConsentOption(input, declineId, node.decline.aliases);
 
     if (accepted) {
-      this.recordConsent(node, 'flow');
-      this.recordHistory(node.id, acceptId, 'accepted');
-      if (node.record_action) await this.callAction(node, node.record_action, 'record');
-      await this.enter(node.next);
+      let marketing; // undefined: unchanged
+      if (mode === 'combined') marketing = true;
+      // Accepting the terms only is a "no" to marketing, but never withdraws an earlier yes
+      else if (mode === 'optional' && ask === 'button') marketing = acceptedWithMarketing || (this.currentMarketing() ? undefined : false);
+      this.recordConsent(node, 'flow', { marketing });
+      this.recordHistory(node.id, acceptedWithMarketing ? marketingId : acceptId, acceptedWithMarketing ? 'accepted_with_marketing' : 'accepted');
+      if (mode === 'optional' && ask === 'question' && !this.currentMarketing()) {
+        this.askMarketing(node);
+        return;
+      }
+      await this.finishConsentGate(node);
       return;
     }
     if (declined) {
@@ -930,6 +1075,25 @@ class FlowEngine {
     }
     // Anything else: the flow can't continue until the terms are accepted
     await this.reask(node, input, 'consent_required');
+  }
+
+  /**
+   * Answer to the marketing question. Yes/no is recorded; anything else skips the
+   * question (nothing recorded) and the flow goes on — it never blocks.
+   */
+  async deliverMarketing(node, input) {
+    const yes = this.matchesConsentOption(input, this.marketingButton(node, 'accept').id, node.marketing_accept?.aliases);
+    const no = !yes && this.matchesConsentOption(input, this.marketingButton(node, 'decline').id, node.marketing_decline?.aliases);
+    if (yes || no) this.recordMarketing(node, yes, 'flow');
+    this.recordHistory(node.id, input.choice?.id || null, yes ? 'marketing_granted' : no ? 'marketing_declined' : 'marketing_skipped');
+    this.state.awaiting = null;
+    // record_action runs once the gate is done: after this question when the terms
+    // were accepted at this gate in this run, or when a re-offer got an answer
+    const acceptedHere = this.state.consent?.node_id === node.id && this.state.consent?.source === 'flow';
+    if (node.record_action && (yes || no || acceptedHere)) {
+      await this.callAction(node, node.record_action, 'record', { marketing: this.currentMarketing() });
+    }
+    await this.enter(node.next);
   }
 
   async deliverAi(node, input, { returnTo = null } = {}) {
@@ -1046,4 +1210,4 @@ class FlowEngine {
 
 const WAIT = Symbol('wait');
 
-module.exports = { FlowEngine, initialState, scheduleStatus, mimeAllowed, WAITING_TYPES, PRE_CONSENT_TYPES };
+module.exports = { FlowEngine, initialState, scheduleStatus, mimeAllowed, marketingMode, WAITING_TYPES, PRE_CONSENT_TYPES, MARKETING_MODES };

@@ -162,6 +162,68 @@ function validate(definition, { connectors = null } = {}) {
     }
   };
 
+  // consent_gate marketing: none | combined | optional
+  const checkMarketing = (node, path, id) => {
+    const mode = node.marketing ?? 'none';
+    if (node.check_action?.marketing_accepted_path) {
+      try {
+        jsonPath.assertValid(node.check_action.marketing_accepted_path);
+      } catch (e) {
+        err('invalid_jsonpath', `check_action.marketing_accepted_path: ${e.message}`, { node: id, path });
+      }
+    }
+    if (node.ask_again_after_days !== undefined && node.ask_again_after_days !== null) {
+      if (!(Number.isInteger(node.ask_again_after_days) && node.ask_again_after_days >= 1)) {
+        err('invalid_number', 'ask_again_after_days must be a whole number ≥ 1', { node: id, path });
+      } else if (mode !== 'optional') {
+        warn('marketing_option_ignored', 'ask_again_after_days only applies to marketing: "optional"', { node: id, path });
+      }
+    }
+    if (!['none', 'combined', 'optional'].includes(mode)) {
+      return err('invalid_marketing_mode', `marketing "${mode}" must be none, combined or optional`, { node: id, path });
+    }
+    if (mode === 'none') return;
+
+    const ask = node.marketing_ask ?? 'button';
+    if (mode === 'optional' && !['button', 'question'].includes(ask)) {
+      err('invalid_marketing_ask', `marketing_ask "${ask}" must be button or question`, { node: id, path });
+    }
+    const noticeInBody = mode === 'combined' || ask === 'button';
+    const noticeRequired = mode === 'combined' || ask === 'question';
+    if (noticeRequired && !node.marketing_notice) {
+      err(
+        'missing_marketing_notice',
+        mode === 'combined'
+          ? 'marketing: "combined" needs a marketing_notice: the accept button records marketing consent, so the message must say so'
+          : 'marketing_ask: "question" needs a marketing_notice (the question text)',
+        { node: id, path }
+      );
+    } else if (!node.marketing_notice) {
+      warn('missing_marketing_notice', 'marketing: "optional" without a marketing_notice; only the button title explains what the participant agrees to', { node: id, path });
+    }
+    texts(node.marketing_notice, `${path}.marketing_notice`, id, { limit: LIMITS.INTERACTIVE_BODY, what: 'marketing_notice' });
+    // The notice goes in the same message as the terms text
+    if (noticeInBody && node.marketing_notice && node.text) {
+      const pick = (v, loc) => (typeof v === 'string' ? v : (v && (v[loc] ?? v[defaultLocale])) || '');
+      for (const loc of locales.length ? locales : [defaultLocale]) {
+        const body = `${pick(node.text, loc)}\n\n${pick(node.marketing_notice, loc)}`;
+        if (len(body) > LIMITS.INTERACTIVE_BODY && !/\{\{/.test(body)) {
+          err('meta_limit_exceeded', `terms text + marketing_notice (${loc}) is ${len(body)} characters; WhatsApp allows ${LIMITS.INTERACTIVE_BODY}`, { node: id, path });
+        }
+      }
+    }
+    if (mode === 'optional') {
+      if (!node.marketing_notice_version) warn('missing_marketing_notice_version', 'marketing consent is recorded without a version (set marketing_notice_version)', { node: id, path });
+      texts(node.marketing_accept?.title, `${path}.marketing_accept.title`, id, { limit: LIMITS.BUTTON_TITLE, what: 'marketing accept button title' });
+      texts(node.marketing_decline?.title, `${path}.marketing_decline.title`, id, { limit: LIMITS.BUTTON_TITLE, what: 'marketing decline button title' });
+      const ids = [node.accept?.id || 'accept_terms', node.marketing_accept?.id || 'accept_marketing'];
+      if (ask === 'button' && node.decline) ids.push(node.decline.id || 'decline_terms');
+      if (ask === 'question') ids.splice(0, 2, node.marketing_accept?.id || 'accept_marketing', node.marketing_decline?.id || 'decline_marketing');
+      for (const b of ids) if (!ID_PATTERN.test(b)) err('invalid_option_id', `Button id "${b}" must match ${ID_PATTERN}`, { node: id, path });
+      if (new Set(ids).size !== ids.length) err('duplicate_option_id', `consent_gate button ids must differ (${ids.join(', ')})`, { node: id, path });
+    }
+  };
+
   for (const [id, { node, path }] of byId) {
     // Texts every node type may carry
     texts(node.invalid_message, `${path}.invalid_message`, id, { limit: LIMITS.TEXT_BODY, what: 'invalid_message' });
@@ -292,6 +354,7 @@ function validate(definition, { connectors = null } = {}) {
           if (node.decline.next) target(node, path, node.decline.next, 'decline.next');
         }
         if (!node.terms_version) warn('missing_terms_version', 'consent_gate has no terms_version; consent is recorded without a version', { node: id, path });
+        checkMarketing(node, path, id);
         target(node, path, node.next, 'next', { required: true });
         if (node.check_action) checkActionRef(node.check_action, `${path}.check_action`, id);
         if (node.record_action) checkActionRef(node.record_action, `${path}.record_action`, id);

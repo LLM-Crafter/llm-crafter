@@ -146,7 +146,7 @@ All routes are under `/api/v1/external/organizations/{orgId}/projects/{projectId
 | `definition` | The definition to run. If omitted, `version` is used, then the published version, then the latest version. |
 | `version` | The version number to run when `definition` is not given. |
 | `inputs` | Required. An array of at most 200 inputs, in order (see the next table). |
-| `participant` | The simulated participant: `phone` (default `+447700900000`), `profile_name`, `locale`, `consent` (for example `{ "terms_version": "2027-05", "terms_accepted_at": "…" }`), `variables`, `document_counts`. |
+| `participant` | The simulated participant: `phone` (default `+447700900000`), `profile_name`, `locale`, `consent` (for example `{ "terms_version": "2027-05", "terms_accepted_at": "…", "marketing": false, "marketing_at": "…" }`), `variables`, `document_counts`. |
 | `connector_mocks` | Scripted connector replies, keyed by `"<connector>.<action>"`, where `<connector>` is the reference exactly as written in the flow. The value is one reply, or an array of replies used in order (the last one repeats). A reply is `{ "status": 200, "data": {…}, "outputs": {…} }` or `{ "error": "timeout" }`. |
 | `live_connectors` | `true` calls the real outside APIs instead of the mocks. The connectors must exist in the project. Files are replaced by a placeholder PDF. |
 | `ai_replies` | Scripted results for `ai_turn` steps, used in order (the last one repeats): `[{ "reply": "…", "exit": "submit_checkin" }]`. |
@@ -182,6 +182,7 @@ The clock advances one second after each input.
       "messages": [ { "type": "buttons", "body": "…", "buttons": [ … ], "node": "consent", "text_preview": "…", "limit_problems": [] } ],
       "node": "consent", "awaiting": "consent", "status": "active",
       "events": [ { "type": "flow.started", "start_node": "consent", "reason": "new" } ],
+      "effects": { "consent": null, "marketing": null, "marketing_asked": false },
       "documents": [], "handoff": null
     }
   ],
@@ -191,6 +192,14 @@ The clock advances one second after each input.
 ```
 
 `limit_problems` lists WhatsApp limit violations of each rendered message ([10](#10-whatsapp-limits-and-validation-rules)). An empty list means the message can be sent.
+
+`effects` shows the participant changes of each step, as the live runtime would apply them:
+
+- `consent` is the terms consent recorded (`{ terms_version, source, node_id }`).
+- `marketing` is the marketing consent recorded (`{ value, version, source, mode, node_id }`, [3.6](#36-consent_gate)).
+- `marketing_asked` is `true` when a consent gate offered marketing in that step.
+
+When the marketing consent changes, the step's `events` also include the `consent.marketing_changed` event that the runtime would emit. In a simulation the flow ID in `source` is `simulation`, for example `flow:simulation:consent`.
 
 **Example request:**
 
@@ -223,7 +232,7 @@ The clock advances one second after each input.
 - It doesn't store events or send webhooks.
 - It doesn't apply opt-out keywords ([9.7](#97-opt-out)).
 - It doesn't run the background session-expiry job (`session.expired_message`). Session expiry is still detected when the next input arrives.
-- It still applies participant variables, consent, locale and document counts between inputs, as the live runtime does.
+- It still applies participant variables, consent (terms and marketing), locale and document counts between inputs, as the live runtime does.
 - With `agent_id`, the LLM is really called. The provider charges for those calls, but no `ai_turn` events are recorded.
 
 ### 1.5 Events
@@ -245,13 +254,13 @@ The engine and the runtime emit these events. They are stored, and delivered to 
 | `flow.handoff` | The flow handed over to a human. | `node`, `reason` |
 | `flow.expired` | The background session-expiry job marked the run expired. | `node` |
 | `flow.error` | `step_limit`, `unknown_node` (a transition to a missing node) or `unknown_node_type`. | `error`, `node`, `node_type?` |
-| `consent.accepted` | The terms were accepted. | `node`, `terms_version`, `source` (`flow`, or `connector` when `check_action` confirmed it) |
+| `consent.accepted` | The terms were accepted. | `node`, `terms_version`, `source` (`flow`, or `connector` when `check_action` confirmed it), `marketing` (the participant's marketing consent after this step: `true` or `false`), `marketing_mode` (the gate's `marketing`: `none`, `combined` or `optional`) |
 | `consent.declined` | The terms were declined. | `node`, `terms_version` |
 | `api_call.succeeded` / `api_call.failed` | An `api_call` node returned. | `node`, `connector`, `action`, `status`, `branch`, `latency_ms`, `result` (the mapped outputs), `error` |
 | `media.received` | `collect_media` accepted a file. | `node`, `media_id`, `mime_type`, `size` |
 | `ai_turn` | One AI turn ran ([7](#7-ai-steps)). | `node`, `model`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `cost`, `tools_used` (`[{ tool, ok }]`), `exit`, `guard` |
 
-Other parts of the system emit events that flows interact with: `document.status_changed` and `connector.trigger_received` ([9.6](#96-triggers-notification-rules)), `opt_out` and `opt_in` ([9.7](#97-opt-out)), `media.deleted` ([9.3](#93-media-handling)), and `connector.health_changed` ([8](#8-connectors)).
+Other parts of the system emit events that flows interact with: `consent.marketing_changed` ([3.6](#36-consent_gate)), `document.status_changed` and `connector.trigger_received` ([9.6](#96-triggers-notification-rules)), `opt_out` and `opt_in` ([9.7](#97-opt-out)), `media.deleted` ([9.3](#93-media-handling)), and `connector.health_changed` ([8](#8-connectors)).
 
 **`flow.input_invalid` reasons:**
 
@@ -689,13 +698,39 @@ This JSON Schema (draft 2020-12) describes the structure the engine and validato
           }
         },
         "skip_if_accepted": { "type": "boolean", "default": true },
+        "marketing": { "enum": ["none", "combined", "optional"], "default": "none" },
+        "marketing_notice": { "$ref": "#/$defs/text", "description": "Required for combined and for optional with marketing_ask: question." },
+        "marketing_notice_version": { "type": "string" },
+        "marketing_ask": { "enum": ["button", "question"], "default": "button" },
+        "marketing_accept": {
+          "type": "object",
+          "properties": {
+            "id": { "type": "string", "default": "accept_marketing" },
+            "title": { "$ref": "#/$defs/text" },
+            "aliases": { "$ref": "#/$defs/keywordList" }
+          }
+        },
+        "marketing_decline": {
+          "type": "object",
+          "properties": {
+            "id": { "type": "string", "default": "decline_marketing" },
+            "title": { "$ref": "#/$defs/text" },
+            "aliases": { "$ref": "#/$defs/keywordList" }
+          }
+        },
+        "ask_again_after_days": { "type": "integer", "minimum": 1 },
         "check_action": {
           "allOf": [ { "$ref": "#/$defs/actionRef" } ],
-          "properties": { "accepted_path": { "type": "string", "default": "$.accepted" } }
+          "properties": {
+            "accepted_path": { "type": "string", "default": "$.accepted" },
+            "marketing_accepted_path": { "type": "string" }
+          }
         },
         "record_action": { "$ref": "#/$defs/actionRef" },
         "next": { "$ref": "#/$defs/nodeId" }
-      }
+      },
+      "if": { "properties": { "marketing": { "const": "combined" } }, "required": ["marketing"] },
+      "then": { "required": ["marketing_notice"] }
     },
 
     "apiCallNode": {
@@ -1199,26 +1234,70 @@ Asks the participant to accept the terms, records the acceptance, and keeps the 
 | `accept.aliases` | no | Typed words that count as accepting, for example `["i accept", "yes"]`. |
 | `decline` | no | Adds a decline button: `id` (default `decline_terms`), `title` (required), `aliases`, `message` (sent on decline) and `next`. |
 | `skip_if_accepted` | no | The default is `true`: a participant who already accepted this `terms_version` passes straight through. |
-| `check_action` | no | A connector action asking the outside system whether the participant already accepted: `{ connector, action, inputs, accepted_path }`. `accepted_path` defaults to `$.accepted` and is read from the raw reply. |
-| `record_action` | no | A connector action called after acceptance, for example to store the consent in the outside system. Its result does not change the flow. |
+| `check_action` | no | A connector action asking the outside system whether the participant already accepted: `{ connector, action, inputs, accepted_path, marketing_accepted_path }`. `accepted_path` defaults to `$.accepted`. `marketing_accepted_path` (optional) reads the marketing consent given on the outside platform. Both are read from the raw reply. |
+| `record_action` | no | A connector action called once the gate is done, for example to store the consent in the outside system. With `marketing` set to `combined` or `optional`, the engine adds a `marketing` input (`true` or `false`). Its result does not change the flow. |
+| `marketing` | no | How the gate handles marketing consent: `none` (the default), `combined` or `optional`. See [Marketing consent](#marketing-consent) below. |
+| `marketing_notice` | see below | The marketing text, a string or a locale map. Required for `combined`, and for `optional` with `marketing_ask: "question"`. |
+| `marketing_notice_version` | recommended for `optional` | The version of the marketing text, stored with the marketing consent. A `combined` gate stores `terms_version` instead. |
+| `marketing_ask` | no | For `optional`: `button` (the default) adds a second accept button; `question` asks a yes/no question after acceptance. |
+| `marketing_accept` | no | For `optional`: `id` (default `accept_marketing`), `title` and `aliases` of the button that says yes to marketing. The default title is `"I accept + news"` for `button` and `"Yes, please"` for `question` (English only). Up to 20 characters. |
+| `marketing_decline` | no | For `marketing_ask: "question"`: `id` (default `decline_marketing`), `title` (default `"No, thanks"`) and `aliases` of the "no" button. |
+| `ask_again_after_days` | no | For `optional`: offer marketing again to returning participants after this many days. The default is never. |
 | `next` | yes | Where to go once the terms are accepted. |
 | `invalid_message`, `max_retries`, `on_max_retries` | no | See [3.0](#30-fields-and-behaviour-shared-by-all-nodes). |
 
 **On entry:**
 
-1. If the participant already accepted (`terms_accepted_at` is set, and the node has no `terms_version` or it equals the participant's), and `skip_if_accepted` is not `false`, the node continues to `next` straight away.
-2. Otherwise, if there is a `check_action`, the engine calls it. If the call succeeds and the value at `accepted_path` is `true`, `"true"` or `"accepted"`, the consent is recorded (`consent.accepted` with `source: "connector"`) and the node continues to `next`.
-3. Otherwise it sends the terms as a button message, **Accept** plus **Decline** if `decline` is set, and waits.
+1. If the participant already accepted (`terms_accepted_at` is set, and the node has no `terms_version` or it equals the participant's), and `skip_if_accepted` is not `false`, the node continues to `next` straight away. An `optional` gate may first offer marketing again ([Re-offering marketing](#re-offering-marketing)).
+2. Otherwise, if there is a `check_action`, the engine calls it. If the call succeeds and the value at `accepted_path` is `true`, `"true"` or `"accepted"`, the consent is recorded (`consent.accepted` with `source: "connector"`) and the node continues to `next`. If `marketing_accepted_path` is set and its value is `true`, `"true"` or `"accepted"`, the marketing consent is recorded too. Any other value leaves the marketing consent as it is.
+3. Otherwise it sends the terms as a button message and waits. The buttons are **Accept**, the marketing button for `optional` with `marketing_ask: "button"`, and **Decline** if `decline` is set.
 
 **On input:**
 
 | Input | Result |
 |---|---|
-| Accept tap (by ID) or an `accept.aliases` word | Consent is recorded: `terms_version`, the time, and `consent.accepted` with `source: "flow"`. Then `record_action` runs, and the flow continues at `next`. |
-| Decline tap or a `decline.aliases` word (only with `decline`) | `consent.declined` is emitted and `decline.message` is sent. The flow goes to `decline.next`. If there is none, the run completes and `flow.completed` is emitted with `reason: "consent_declined"`. |
+| Accept tap (by ID) or an `accept.aliases` word | Consent is recorded: `terms_version`, the time, and `consent.accepted` with `source: "flow"`. What happens to the marketing consent depends on `marketing` (see below). Then `record_action` runs, and the flow continues at `next`. |
+| Marketing accept tap or a `marketing_accept.aliases` word (only `optional` with `marketing_ask: "button"`) | Terms and marketing consent are recorded. Then `record_action` runs, and the flow continues at `next`. |
+| Decline tap or a `decline.aliases` word (only with `decline`) | `consent.declined` is emitted and `decline.message` is sent. Nothing is recorded. The flow goes to `decline.next`. If there is none, the run completes and `flow.completed` is emitted with `reason: "consent_declined"`. |
+| Anything else | Invalid input (`consent_required`): `invalid_message` (or `fallback.message`), and the terms are sent again. |
 
 **Where consent is stored.** Recorded consent is written to the participant record (`terms_version`, `terms_accepted_at`, and `terms_source`, which is `flow` or `connector` depending on how it was given). It is also stored on the run itself (`flow_state.consent`), so chats without a participant record (website and API chats never have one: only a WhatsApp sender verified by the channel becomes a participant) keep the consent for the rest of the run. A new run in such a chat asks again.
-| Anything else | Invalid input (`consent_required`): `invalid_message` (or `fallback.message`), and the terms are sent again. |
+
+#### Marketing consent
+
+Marketing templates are only sent to participants whose `consent.marketing` is `true`. A consent gate can record that consent in one of three modes:
+
+| `marketing` | What the participant sees | What is recorded |
+|---|---|---|
+| `none` (default) | The terms, as before. | The terms only. The marketing consent is left as it is. |
+| `combined` | The terms with `marketing_notice` below them, in the same message, and one accept button. | Accepting records the terms **and** marketing consent (`true`). The validator rejects a `combined` gate without `marketing_notice` (`missing_marketing_notice`), because the message must say what accepting also means. |
+| `optional` | The terms as usual, plus a separate, optional marketing choice: a second accept button (`marketing_ask: "button"`, the default) or a yes/no question after acceptance (`marketing_ask: "question"`). | The terms as usual. Marketing is recorded only from the participant's own choice. Saying no, or ignoring the choice, never blocks the flow. |
+
+`optional` in detail:
+
+- **`marketing_ask: "button"`.** `marketing_notice` (recommended) is added below the terms. The buttons are **I accept**, **I accept + news** and, with `decline`, **No thanks**, which uses all three buttons WhatsApp allows. **I accept + news** records marketing `true`. **I accept** records marketing `false`, unless the participant had already said yes: accepting the terms alone never withdraws an earlier marketing consent.
+- **`marketing_ask: "question"`.** After the terms are accepted, `marketing_notice` is sent as a question with **Yes, please** and **No, thanks** (the node waits with `awaiting: "marketing"`). Yes records `true`; no records `false`. Anything else (text, a file, another tap) skips the question: nothing is recorded, the message is not answered, and the flow goes on to `next`. `record_action` runs after the question. Participants who already gave marketing consent are not asked.
+
+For every recorded marketing choice, the participant record keeps:
+
+| Field | Value |
+|---|---|
+| `consent.marketing` | `true` or `false`. |
+| `consent.marketing_at` | When it was recorded. It is `null` while the choice is unknown. |
+| `consent.marketing_version` | `marketing_notice_version`, or `terms_version` for a `combined` gate. |
+| `consent.marketing_source` | `flow:<flow_id>:<node_id>`, or `connector:<flow_id>:<node_id>` when `check_action` returned it. The API writes `api`, and an opt-out writes `opt_out`. |
+| `consent.marketing_mode` | The gate's mode: `combined` or `optional`. |
+| `consent.marketing_asked_at` | The last time a gate offered marketing (the second button or the question). |
+
+Terms consent is recorded as before. `consent.accepted` carries `marketing` (the participant's marketing consent after the step) and `marketing_mode`. In `question` mode, `consent.accepted` is emitted when the terms are accepted, before the answer, so it carries the earlier value. Each change of `consent.marketing` emits `consent.marketing_changed` with `data: { marketing, change, source, mode, version }`. `change` is `granted` or `withdrawn`. Recording the same value again emits nothing. The same event is emitted when the API changes the consent (`PATCH /participants/{id}`) and when the participant opts out ([9.7](#97-opt-out)).
+
+**Consent from the outside platform.** A participant may already have agreed to marketing on the outside platform. With `check_action.marketing_accepted_path`, that consent is taken over when `check_action` confirms the terms. To send the choice back, map the `marketing` input in the connector action, for example a body `{ "terms_version": "{{terms_version}}", "marketing": "{{marketing}}" }` with an input `{ "name": "marketing", "type": "boolean" }`. A node that sets `record_action.inputs.marketing` itself overrides the engine's value. `{{participant.consent.marketing}}` is also available in any template.
+
+#### Re-offering marketing
+
+A returning participant who already accepted the terms passes the gate straight away. With `ask_again_after_days` on an `optional` gate, a participant whose marketing consent is `false` or unknown is first asked the yes/no marketing question (as in `question` mode). This happens when no offer or answer was recorded in the last `ask_again_after_days` days (`marketing_asked_at` and `marketing_at`). Participants who said yes are never asked again. A skipped re-offer records nothing, and `record_action` runs only when the participant answers. Without `ask_again_after_days`, nobody is asked again.
+
+**Withdrawing.** Opt-out keywords and payloads also set `consent.marketing` to `false` with source `opt_out` ([9.7](#97-opt-out)). Opting back in doesn't restore it. The participant agrees again through a consent gate (an `optional` gate with `ask_again_after_days`, for example) or through the API.
 
 **Consent enforcement.** Consent is enforced when the flow contains at least one `consent_gate` and `consent_required` is not `false`.
 
@@ -1241,6 +1320,53 @@ As a result:
   "check_action": { "connector": "club_api", "action": "check_consent", "inputs": { "phone": "{{participant.phone}}" } },
   "record_action": { "connector": "club_api", "action": "record_consent", "inputs": { "phone": "{{participant.phone}}", "terms_version": "2027-05" } },
   "next": "main_menu"
+}
+```
+
+The same gate in each marketing mode (only the marketing fields are shown):
+
+```json
+{ "marketing": "none" }
+```
+
+```json
+{
+  "marketing": "combined",
+  "marketing_notice": {
+    "en-GB": "By accepting, you also agree to receive club news and offers on WhatsApp. Send STOP at any time to unsubscribe.",
+    "fr-FR": "En acceptant, vous acceptez aussi de recevoir les actualités et offres du club sur WhatsApp. Envoyez STOP à tout moment pour vous désabonner."
+  }
+}
+```
+
+```json
+{
+  "marketing": "optional",
+  "marketing_notice": {
+    "en-GB": "Tap *I accept + news* to also get club news and offers on WhatsApp. You can stop them at any time.",
+    "fr-FR": "Touchez *J'accepte + infos* pour recevoir aussi les actualités et offres du club sur WhatsApp. Vous pouvez arrêter à tout moment."
+  },
+  "marketing_notice_version": "news-2027-05",
+  "marketing_accept": { "title": { "en-GB": "I accept + news", "fr-FR": "J'accepte + infos" } },
+  "ask_again_after_days": 90
+}
+```
+
+```json
+{
+  "marketing": "optional",
+  "marketing_ask": "question",
+  "marketing_notice": {
+    "en-GB": "One more thing: would you like club news and offers on WhatsApp?",
+    "fr-FR": "Une dernière chose : souhaitez-vous recevoir les actualités et offres du club sur WhatsApp ?"
+  },
+  "marketing_notice_version": "news-2027-05",
+  "marketing_accept": { "title": { "en-GB": "Yes, please", "fr-FR": "Oui, merci" } },
+  "marketing_decline": { "title": { "en-GB": "No, thanks", "fr-FR": "Non, merci" } },
+  "check_action": {
+    "connector": "club_api", "action": "check_consent", "inputs": { "phone": "{{participant.phone}}" },
+    "accepted_path": "$.accepted", "marketing_accepted_path": "$.marketing"
+  }
 }
 ```
 
@@ -2180,12 +2306,12 @@ Opt-out is configured on the **flow agent** (`opt_out` in `POST` and `PATCH .../
 - Every inbound message from a messaging channel such as WhatsApp is checked **before** anything else: before the flow, before human control, and before messages are combined.
 - A message whose whole text, once normalised, equals an opt-out keyword, or a tap with an opt-out payload:
   1. stores the message;
-  2. marks the participant opted out;
+  2. marks the participant opted out, and sets their marketing consent to `false` with source `opt_out` (emitting `consent.marketing_changed` if it was `true`);
   3. sends the confirmation directly;
   4. emits `opt_out`.
 - **The flow never sees that message**, and the run stays exactly where it was.
 - Opted-out participants are excluded from every outbound template send, trigger notifications included. If they write again, the flow still answers them.
-- `opt_in_keywords` reverse the opt-out the same way.
+- `opt_in_keywords` reverse the opt-out the same way. They don't restore the marketing consent: the participant agrees again through a consent gate ([3.6](#36-consent_gate)) or the API.
 - Opt-out is not applied in website or API chat, or in simulations; it only applies to messaging channels.
 - **The language of the built-in confirmations** is the participant's stored locale, else a guess from the phone number's calling code (351, 55, 244 and 258 → Portuguese; 34, 52, 54, 56 and 57 → Spanish; 33 → French), else English. Set `confirmation_message` and `opt_in_confirmation_message` to use your own texts.
 
@@ -2257,9 +2383,9 @@ Each problem has a `code`, a `message`, a `path` (for example `$.nodes[3].button
 | `missing_text` | A required text is missing: a `message` text (unless it has media), a `show_result` text, a button or list body, a button or row title, a list `button_label`, a `collect_*` prompt, a `consent_gate` text, the decline title, or `schedule.closed_message`. Also raised when a list with several sections has a section without a title. |
 | `invalid_text` | A text is neither a string nor a locale map. |
 | `invalid_template` | A text can't be parsed as Mustache. |
-| `meta_limit_exceeded` | A static text (one without `{{`) exceeds its WhatsApp limit, or the number of buttons, sections or rows is out of range. |
+| `meta_limit_exceeded` | A static text (one without `{{`) exceeds its WhatsApp limit, or the number of buttons, sections or rows is out of range. For a `consent_gate` whose `marketing_notice` goes in the terms message (`combined`, or `optional` with a second button), the terms text plus the notice must fit in 1024 characters. |
 
-`invalid_text`, `invalid_template`, `meta_limit_exceeded` and the locale warnings apply to every text the flow can send: node texts and prompts, `invalid_message` and `invalid_type_message` on any node, `greeting`, `terms_url_label`, `decline.message`, the `end` and `handoff_human` messages, all `fallback` messages (`message`, `handoff_message`, `end_message`, `error_message`), `schedule.closed_message` and `before_start_message`, and `session.resume_message`, `restart_message` and `expired_message`.
+`invalid_text`, `invalid_template`, `meta_limit_exceeded` and the locale warnings apply to every text the flow can send: node texts and prompts, `invalid_message` and `invalid_type_message` on any node, `greeting`, `terms_url_label`, `decline.message`, `marketing_notice`, the marketing button titles, the `end` and `handoff_human` messages, all `fallback` messages (`message`, `handoff_message`, `end_message`, `error_message`), `schedule.closed_message` and `before_start_message`, and `session.resume_message`, `restart_message` and `expired_message`.
 
 **Locales:**
 
@@ -2275,7 +2401,7 @@ Each problem has a `code`, a `message`, a `path` (for example `$.nodes[3].button
 | Code | Raised when |
 |---|---|
 | `missing_media_url` | `message.media` has no `url`. |
-| `invalid_option_id`, `duplicate_option_id` | A button or row ID is invalid, or repeated within the node. |
+| `invalid_option_id`, `duplicate_option_id` | A button or row ID is invalid, or repeated within the node. For a `consent_gate` with `marketing: "optional"`, the accept, marketing and decline button IDs must differ. |
 | `missing_variable` | A `collect_text` has neither `variable` nor `participant_variable`, or a `collect_media` has no `variable`. |
 | `invalid_regex` | `validation.pattern` doesn't compile. |
 | `invalid_validation` | `validation.type` is not `text`, `number`, `integer`, `email` or `regex`. |
@@ -2283,9 +2409,12 @@ Each problem has a `code`, a `message`, a `path` (for example `$.nodes[3].button
 | `invalid_max_size` | `max_size_mb` is not greater than 0 and at most 100. |
 | `missing_assignments` | A `set_variable` has no `set` object. |
 | `invalid_condition` | A condition is malformed: it is not an object or boolean, has no `var` (or `all`, `any`, `not`), has an unknown `op`, or has an invalid `matches` regex. This applies to `condition` nodes and to `triggers[].when`. |
-| `invalid_jsonpath` | An `api_call` `outputs` or `participant_outputs` path, or a `consent_gate` `check_action.accepted_path`, can't be parsed. |
+| `invalid_jsonpath` | An `api_call` `outputs` or `participant_outputs` path, or a `consent_gate` `check_action.accepted_path` or `check_action.marketing_accepted_path`, can't be parsed. |
 | `invalid_document` | `api_call.document` is present but is not an object. |
-| `invalid_number` | `max_retries` or `max_turns` is not a whole number ≥ 0. |
+| `invalid_number` | `max_retries` or `max_turns` is not a whole number ≥ 0, or `ask_again_after_days` is not a whole number ≥ 1. |
+| `invalid_marketing_mode` | A `consent_gate` `marketing` is not `none`, `combined` or `optional`. |
+| `invalid_marketing_ask` | A `consent_gate` `marketing_ask` is not `button` or `question`. |
+| `missing_marketing_notice` (error) | A `consent_gate` with `marketing: "combined"`, or `marketing: "optional"` with `marketing_ask: "question"`, has no `marketing_notice`. |
 | `invalid_on_free_text` | `on_free_text` on a `buttons` or `list` node doesn't point to an `ai_turn` node. |
 | `invalid_exit_id`, `duplicate_exit_id` | An AI exit ID is invalid or repeated. |
 | `invalid_on_media` | An `ai_turn.on_media` doesn't point to a `collect_media` node. |
@@ -2321,6 +2450,9 @@ Each problem has a `code`, a `message`, a `path` (for example `$.nodes[3].button
 | `unknown_locale` (warning) | A locale map has text for a locale that is not in `locales`. |
 | `limit_may_be_exceeded` | A text with `{{…}}` is already over its limit before variables are filled in. |
 | `missing_terms_version` | A `consent_gate` has no `terms_version`. |
+| `missing_marketing_notice` (warning) | A `consent_gate` with `marketing: "optional"` and a second button has no `marketing_notice`, so only the button title says what the participant agrees to. |
+| `missing_marketing_notice_version` | A `consent_gate` with `marketing: "optional"` has no `marketing_notice_version`; marketing consent is recorded without a version. |
+| `marketing_option_ignored` | `ask_again_after_days` is set on a `consent_gate` whose `marketing` is not `optional`. |
 | `ai_without_exits` | An `ai_turn` has no exits, so only a global keyword can leave it. |
 | `expired_message_outside_window` | `session.expired_message` is set and `expiry_minutes` is 1440 or more, so WhatsApp will refuse it ([9.2](#92-sessions-and-expiry)). |
 

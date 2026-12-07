@@ -94,8 +94,10 @@ const get = handle(async (req, res) => {
 });
 
 /**
- * Body: { variables?: { key: value|null }, consent?: { marketing?: bool, terms_version?, accepted? },
+ * Body: { variables?: { key: value|null },
+ *         consent?: { marketing?: bool, marketing_version?, terms_version?, accepted? },
  *         opt_out?: bool, locale? }
+ * opt_out: true also withdraws the marketing consent (source opt_out).
  */
 const update = handle(async (req, res) => {
   let participant = await findScoped(Participant, req, req.params.participantId, { what: 'participant' });
@@ -104,10 +106,16 @@ const update = handle(async (req, res) => {
     if (typeof body.variables !== 'object' || Array.isArray(body.variables)) throw new HttpError(400, 'VALIDATION_ERROR', 'variables must be an object');
     participant = await participantService.setVariables(participant, body.variables, 'api');
   }
-  if (body.consent?.marketing !== undefined) participant = await participantService.setMarketingConsent(participant, body.consent.marketing, 'api');
+  if (body.consent?.marketing !== undefined) {
+    if (typeof body.consent.marketing !== 'boolean') throw new HttpError(400, 'VALIDATION_ERROR', 'consent.marketing must be a boolean');
+    participant = await participantService.setMarketingConsent(participant, body.consent.marketing, 'api', {
+      version: body.consent.marketing_version ? String(body.consent.marketing_version) : null,
+    });
+  }
   if (body.consent?.accepted === true) participant = await participantService.recordTermsConsent(participant, { terms_version: body.consent.terms_version || null, source: 'api' });
   if (body.opt_out !== undefined) {
     participant = await participantService.setOptOut(participant, { status: Boolean(body.opt_out), source: 'api' });
+    if (body.opt_out) participant = await participantService.setMarketingConsent(participant, false, 'opt_out');
     await eventService.emitSafe(body.opt_out ? 'opt_out' : 'opt_in', {
       organization: participant.organization,
       project: participant.project,

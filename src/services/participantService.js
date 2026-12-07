@@ -134,27 +134,62 @@ async function setVariables(participant, patch, source, extra = {}) {
   return updated;
 }
 
-async function recordTermsConsent(participant, { terms_version, source = 'flow', marketing = undefined }) {
-  const now = new Date();
+/** Terms consent. The marketing consent is recorded separately (setMarketingConsent). */
+async function recordTermsConsent(participant, { terms_version, source = 'flow' }) {
   const $set = {
     'consent.terms_version': terms_version || null,
-    'consent.terms_accepted_at': now,
+    'consent.terms_accepted_at': new Date(),
     'consent.terms_source': source,
   };
-  if (marketing !== undefined) {
-    $set['consent.marketing'] = Boolean(marketing);
-    $set['consent.marketing_at'] = now;
-    $set['consent.marketing_source'] = source;
-  }
   return Participant.findByIdAndUpdate(participant._id, { $set }, { new: true });
 }
 
-async function setMarketingConsent(participant, value, source = 'api') {
-  return Participant.findByIdAndUpdate(
+/**
+ * Records the marketing consent (with time, source, text version and gate mode) and
+ * emits `consent.marketing_changed` when the value changes.
+ * @param {Object} participant - document or { _id }
+ * @param {boolean} value
+ * @param {string} source - 'flow:<flow_id>:<node_id>' | 'connector:<flow_id>:<node_id>' | 'api' | 'opt_out'
+ * @param {Object} [opts] - { mode, version, agent, conversation, flow, flow_version, dedupKey }
+ */
+async function setMarketingConsent(participant, value, source = 'api', opts = {}) {
+  const current = await Participant.findById(participant._id);
+  if (!current) return null;
+  const previous = current.consent?.marketing === true;
+  const granted = Boolean(value);
+  const updated = await Participant.findByIdAndUpdate(
     participant._id,
-    { $set: { 'consent.marketing': Boolean(value), 'consent.marketing_at': new Date(), 'consent.marketing_source': source } },
+    {
+      $set: {
+        'consent.marketing': granted,
+        'consent.marketing_at': new Date(),
+        'consent.marketing_source': source,
+        'consent.marketing_version': opts.version ?? null,
+        'consent.marketing_mode': opts.mode ?? null,
+      },
+    },
     { new: true }
   );
+  if (previous !== granted) {
+    await eventService.emitSafe('consent.marketing_changed', {
+      organization: updated.organization,
+      project: updated.project,
+      agent: opts.agent || updated.agent,
+      flow: opts.flow || null,
+      flow_version: opts.flow_version ?? null,
+      participant: updated._id,
+      conversation: opts.conversation || null,
+      data: {
+        marketing: granted,
+        change: granted ? 'granted' : 'withdrawn',
+        source,
+        mode: opts.mode ?? null,
+        version: opts.version ?? null,
+      },
+      dedupKey: opts.dedupKey || null,
+    });
+  }
+  return updated;
 }
 
 async function setOptOut(participant, { status, source, channelMode = null }) {
