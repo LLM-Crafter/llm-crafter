@@ -327,6 +327,8 @@ async function handleChatTurn({ agent, conversation, userMessage, dynamicContext
       turn: turnId,
       participantPatch: result.participantPatch,
       consent: result.consent,
+      marketing: result.marketing || null,
+      marketing_asked: Boolean(result.marketingAsked),
       locale: result.locale,
       documents: result.documents,
       forwardedMedia: result.forwardedMedia,
@@ -476,6 +478,21 @@ async function applyPendingEffects(agent, conv) {
       }
       if (fx.consent) {
         await participantService.recordTermsConsent(participant, { terms_version: fx.consent.terms_version, source: fx.consent.source || 'flow' });
+      }
+      if (fx.marketing) {
+        // Emits consent.marketing_changed when the value changes
+        await participantService.setMarketingConsent(participant, fx.marketing.value, fx.marketing.source, {
+          mode: fx.marketing.mode,
+          version: fx.marketing.version,
+          agent: agent._id,
+          conversation: conv._id,
+          flow: fx.flow?.id || null,
+          flow_version: fx.flow?.version ?? null,
+          dedupKey: dedup('marketing'),
+        });
+      }
+      if (fx.marketing_asked) {
+        await Participant.updateOne({ _id: participant._id }, { $set: { 'consent.marketing_asked_at': new Date() } });
       }
       if (fx.locale && participant.locale !== fx.locale) {
         await Participant.updateOne({ _id: participant._id }, { $set: { locale: fx.locale } });

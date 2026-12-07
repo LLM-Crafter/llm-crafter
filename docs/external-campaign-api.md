@@ -914,7 +914,7 @@ Runs the flow against scripted inputs **without WhatsApp** and returns what it w
 | Field | Description |
 |---|---|
 | `validation` | Validation result of the simulated definition. |
-| `transcript[]` | One entry per input (except `wait_minutes`): `input`, `messages[]` (each outgoing message plus `text_preview` and `limit_problems` — WhatsApp limit violations after variables are filled in), `node` (current node after the input), `awaiting`, `status`, `events[]` (`{ type, ...data }`, see [Event reference](#event-reference)), `documents[]`, `handoff`. |
+| `transcript[]` | One entry per input (except `wait_minutes`): `input`, `messages[]` (each outgoing message plus `text_preview` and `limit_problems` — WhatsApp limit violations after variables are filled in), `node` (current node after the input), `awaiting`, `status`, `events[]` (`{ type, ...data }`, see [Event reference](#event-reference)), `effects`, `documents[]`, `handoff`. `effects` lists the participant changes the runtime would apply: `consent` (the terms consent recorded: `{ terms_version, source, node_id }`), `marketing` (the marketing consent recorded: `{ value, version, source, mode, node_id }`) and `marketing_asked` (a consent gate offered marketing). When the marketing consent changes, `events[]` also includes the `consent.marketing_changed` event the runtime would emit (the flow ID in `source` is `simulation`). |
 | `final` | `{ node, status, locale, variables, participant, ai }` after the last input. |
 | `connector_calls[]` | `{ node, connector, action, inputs, status, branch, outputs, mocked? }` for every connector call. |
 
@@ -963,10 +963,14 @@ Example request (the photo contest flow, abridged response):
           { "type": "flow.node_entered", "node": "consent", "node_type": "consent_gate", "tag": null },
           { "type": "api_call.succeeded", "node": "consent", "connector": "club_api", "action": "check_consent", "status": 404, "branch": "success", "result": { "consent_accepted": false }, "error": null }
         ],
+        "effects": { "consent": null, "marketing": null, "marketing_asked": false },
         "documents": [],
         "handoff": null
       },
-      { "input": { "choice": "accept_terms" }, "node": "main_menu", "messages": ["…"], "events": ["…"] },
+      {
+        "input": { "choice": "accept_terms" }, "node": "main_menu", "messages": ["…"], "events": ["…consent.accepted…"],
+        "effects": { "consent": { "terms_version": "2027-05", "source": "flow", "node_id": "consent" }, "marketing": null, "marketing_asked": false }
+      },
       { "input": { "choice": "send_entry" }, "node": "ask_entry", "messages": ["…"], "events": ["…"] },
       {
         "input": { "media": { "type": "image", "mime_type": "image/jpeg" } },
@@ -1446,12 +1450,26 @@ A **participant** is one phone number taking part in a campaign. Participants ar
 | `locale` | string \| null | |
 | `first_contact_at`, `last_contact_at` | string \| null | |
 | `last_inbound_at` | string \| null | Last message from the participant (opens Meta's 24-hour customer service window). |
-| `consent` | object | `{ terms_version, terms_accepted_at, terms_source ("flow" \| "api" \| "connector"), marketing, marketing_at, marketing_source }`. |
+| `consent` | object | `{ terms_version, terms_accepted_at, terms_source ("flow" \| "api" \| "connector"), marketing, marketing_at, marketing_source, marketing_version, marketing_mode, marketing_asked_at }`. See the table below. |
 | `opt_out` | object | `{ status, at, source ("keyword:STOP", "payload:opt_out", "api"…), channel_mode ("flow" \| "agent" \| "human") }`. |
 | `variables` | object | Free-form values written by flows, connector triggers and this API (points, goal…). |
 | `document_counts` | object | `{ total, validated, pending, rejected }`. |
 | `last_conversation_id` | string \| null | |
 | `created_at`, `updated_at` | string | |
+
+**Consent fields:**
+
+| Field | Description |
+|---|---|
+| `terms_version`, `terms_accepted_at`, `terms_source` | The accepted terms: the version, when they were accepted, and how (`flow`, `connector` when the gate's `check_action` confirmed it, or `api`). |
+| `marketing` | `true` when the participant agreed to marketing messages. `MARKETING` templates are sent only to these participants. |
+| `marketing_at` | When the marketing choice was recorded. It is `null` while the choice is unknown (`marketing` is then `false`). |
+| `marketing_source` | Where the choice came from: `flow:<flow_id>:<node_id>` (a consent gate), `connector:<flow_id>:<node_id>` (the gate's `check_action` reported consent from your platform), `api` (`PATCH`), or `opt_out` (the participant opted out). |
+| `marketing_version` | The version of the text the participant agreed to: the gate's `marketing_notice_version`, the terms version for a `combined` gate, or `consent.marketing_version` from `PATCH`. |
+| `marketing_mode` | The mode of the consent gate that recorded it: `combined` or `optional`. It is `null` for the API and opt-out. |
+| `marketing_asked_at` | The last time a consent gate offered marketing. |
+
+Flows record marketing consent with the consent gate's `marketing` setting (`none`, `combined` or `optional`). See [flow-schema.md 3.6](flow-schema.md#36-consent_gate).
 
 ### List participants
 
@@ -1571,10 +1589,11 @@ PATCH /organizations/{orgId}/projects/{projectId}/participants/{participantId}
 | Body field | Type | Description |
 |---|---|---|
 | `variables` | object | Merged into the variables; `null` deletes a key. Keys must match `[a-zA-Z_][a-zA-Z0-9_.]{0,63}` (others are ignored). Emits `participant.updated` (`source: "api"`). |
-| `consent.marketing` | boolean | Marketing consent (required for MARKETING templates). |
+| `consent.marketing` | boolean | Marketing consent (required for MARKETING templates). Recorded with `marketing_source: "api"` and the current time. Emits `consent.marketing_changed` when the value changes. Anything other than `true` or `false` is refused with `400 VALIDATION_ERROR`. |
+| `consent.marketing_version` | string | Optional. The version of the marketing text the participant agreed to, stored as `marketing_version`. Used with `consent.marketing`. |
 | `consent.accepted` | `true` | Record terms acceptance now, with `consent.terms_version`. |
 | `consent.terms_version` | string | Used with `consent.accepted`. |
-| `opt_out` | boolean | `true` opts the participant out (excluded from every send), `false` back in. Emits `opt_out` / `opt_in` with `data.source: "api"`. |
+| `opt_out` | boolean | `true` opts the participant out (excluded from every send), `false` back in. Emits `opt_out` / `opt_in` with `data.source: "api"`. `true` also withdraws the marketing consent (`marketing: false`, `marketing_source: "opt_out"`); `false` doesn't restore it. |
 | `locale` | string \| null | |
 
 **Response:** `200` with the participant.
@@ -2455,7 +2474,7 @@ GET /organizations/{orgId}/projects/{projectId}/event-types
 **Scopes:** `events:read`, `events:write`
 
 ```json
-{ "success": true, "data": ["message.in", "message.out", "flow.started", "flow.node_entered", "flow.option_selected", "flow.input_invalid", "flow.completed", "flow.expired", "flow.handoff", "flow.keyword", "flow.consent_enforced", "flow.campaign_closed", "flow.error", "consent.accepted", "consent.declined", "api_call.succeeded", "api_call.failed", "media.received", "media.deleted", "participant.created", "participant.updated", "participant.deleted", "document.status_changed", "opt_out", "opt_in", "outbound.sent", "outbound.delivered", "outbound.read", "outbound.failed", "outbound.skipped", "outbound_send.status_changed", "template.status_changed", "template.category_changed", "connector.health_changed", "connector.trigger_received", "ai_turn", "webhook.test"] }
+{ "success": true, "data": ["message.in", "message.out", "flow.started", "flow.node_entered", "flow.option_selected", "flow.input_invalid", "flow.completed", "flow.expired", "flow.handoff", "flow.keyword", "flow.consent_enforced", "flow.campaign_closed", "flow.error", "consent.accepted", "consent.declined", "consent.marketing_changed", "api_call.succeeded", "api_call.failed", "media.received", "media.deleted", "participant.created", "participant.updated", "participant.deleted", "document.status_changed", "opt_out", "opt_in", "outbound.sent", "outbound.delivered", "outbound.read", "outbound.failed", "outbound.skipped", "outbound_send.status_changed", "template.status_changed", "template.category_changed", "connector.health_changed", "connector.trigger_received", "ai_turn", "webhook.test"] }
 ```
 
 ```bash
@@ -2966,7 +2985,8 @@ Events are emitted once per fact (each emitter uses a deduplication key, so a re
 | `flow.consent_enforced` | Engine | `{ requested, gate }` — a step that needs consent was requested before it; the consent gate ran instead. |
 | `flow.campaign_closed` | Engine | `{ schedule: "not_started" \| "ended" }` — message outside the flow's `schedule`. |
 | `flow.error` | Engine | `{ error: "step_limit" \| "unknown_node" \| "unknown_node_type", node, node_type? }`. |
-| `consent.accepted` | Engine | `{ node, terms_version, source: "flow" \| "connector" }` — `connector` when the gate's `check_action` found existing consent. |
+| `consent.accepted` | Engine | `{ node, terms_version, source: "flow" \| "connector", marketing, marketing_mode }`. `source` is `connector` when the gate's `check_action` found existing consent. `marketing` (`true` or `false`) is the participant's marketing consent after this step. `marketing_mode` is the gate's setting: `none`, `combined` or `optional`. |
+| `consent.marketing_changed` | Participants | `{ marketing, change: "granted" \| "withdrawn", source, mode, version }` — the participant's marketing consent changed. `source` is `flow:<flow_id>:<node_id>`, `connector:<flow_id>:<node_id>`, `api` (participant `PATCH`) or `opt_out` (opt-out keyword, payload or `PATCH` with `opt_out: true`). `mode` is `combined` or `optional` for consent gates, else `null`. `version` is the text version, or `null`. Recording the same value again emits nothing. |
 | `consent.declined` | Engine | `{ node, terms_version }`. |
 | `api_call.succeeded` | Engine | `{ node, connector, action, status, branch, latency_ms, result, error }` — a connector call of an `api_call` step or consent gate; `result` = mapped outputs. |
 | `api_call.failed` | Engine | Same fields; `branch` is `error`, `timeout` or an error-mapping branch; `error` = `{ type, message, status }`. |
@@ -3271,10 +3291,10 @@ Meta applies its own review on top of these.
 - **Checked first, in every mode.** When enabled, every inbound message of the agent (in flow mode, LLM mode or while a human operator handles the conversation) is checked for opt-out **before anything else** — before the ignored-contacts list, human control and message batching — so an opt-out is never answered by the flow or the LLM, merged with other messages or left waiting for an operator.
 - **Keywords:** the agent's `opt_out.keywords`, default **`STOP`, `UNSUBSCRIBE`, `PARAR`, `CANCELAR`, `SAIR`, `BAJA`** (English plus common Portuguese and Spanish words). The whole message must be the keyword; matching ignores case, accents, extra spaces and surrounding punctuation (`"Stop!"` matches, `"please stop"` doesn't). Opt-out runs before the flow sees the message, so flows must not use these words as their own keywords: pick words for leaving a step or going back that are not opt-out keywords (the example flows use "back" / "retour").
 - **Button payloads:** template quick-reply payloads in `opt_out.payloads`, default **`opt_out`, `OPT_OUT`, `STOP`** (set them with [button payloads](#set-quick-reply-button-payloads)).
-- **On a match** Crafter stores the message, marks the participant opted out (`opt_out.status`, `at`, `source`, `channel_mode`), sends a confirmation directly on the channel (`opt_out.confirmation_message`: a string, or texts per locale; the default confirmations exist in `en`, `fr`, `pt` and `es`). The language is the participant's locale (matched by language too, so `en-GB` picks `en`; a language with no text falls back to `en`, then to the first text); without one it is guessed from the phone's calling code (`351`, `55`, `244`, `258` → `pt`; `34`, `52`, `54`, `56`, `57` → `es`; `33` → `fr`), else `en`. The opt-in confirmation (`opt_out.opt_in_confirmation_message`) is chosen the same way. Then it emits `opt_out`. The flow or agent does not run for that message.
+- **On a match** Crafter stores the message, marks the participant opted out (`opt_out.status`, `at`, `source`, `channel_mode`), withdraws their marketing consent (`consent.marketing: false`, `marketing_source: "opt_out"`, emitting `consent.marketing_changed` if it was `true`), sends a confirmation directly on the channel (`opt_out.confirmation_message`: a string, or texts per locale; the default confirmations exist in `en`, `fr`, `pt` and `es`). The language is the participant's locale (matched by language too, so `en-GB` picks `en`; a language with no text falls back to `en`, then to the first text); without one it is guessed from the phone's calling code (`351`, `55`, `244`, `258` → `pt`; `34`, `52`, `54`, `56`, `57` → `es`; `33` → `fr`), else `en`. The opt-in confirmation (`opt_out.opt_in_confirmation_message`) is chosen the same way. Then it emits `opt_out`. The flow or agent does not run for that message.
 - **Opt-in:** only through `opt_out.opt_in_keywords` (none by default) or the API (`PATCH /participants/{id}` with `opt_out: false`), which emit `opt_in`.
 - **Excluded from every send:** opted-out participants are never selected by an audience, are skipped when a message is queued (`skip_reason: "opted_out"`) and are **checked again right before sending**, so an opt-out that arrives while a broadcast is running stops the remaining messages to that person.
-- **Marketing consent:** `MARKETING` templates go only to participants with `consent.marketing = true` (set through the API) — the audience query requires it and it is checked at queue time and again at send time (`no_marketing_consent`).
+- **Marketing consent:** `MARKETING` templates go only to participants with `consent.marketing = true` — the audience query requires it and it is checked at queue time and again at send time (`no_marketing_consent`). It is set by a flow's consent gate (`marketing: "combined"` or `"optional"`, see [flow-schema.md 3.6](flow-schema.md#36-consent_gate)) or through the API. Opting out sets it to `false` (`marketing_source: "opt_out"`); opting back in doesn't restore it.
 - Opt-out can be disabled per agent with `opt_out.enabled: false`, or enabled on a non-flow agent with `opt_out.enabled: true`.
 
 ---

@@ -210,6 +210,17 @@ async function simulate({ definition, inputs = [], participant = {}, connectorMo
     // Apply participant effects, as the runtime would
     Object.assign(sim.variables, result.participantPatch);
     if (result.consent) sim.consent = { ...sim.consent, terms_version: result.consent.terms_version, terms_accepted_at: clock };
+    const simEvents = result.events.map(e => ({ type: e.type, ...e.data }));
+    if (result.marketing) {
+      const previous = sim.consent.marketing === true;
+      const m = result.marketing;
+      sim.consent = { ...sim.consent, marketing: m.value, marketing_at: clock, marketing_source: m.source, marketing_version: m.version, marketing_mode: m.mode };
+      // The runtime emits this through participantService when the value changes
+      if (previous !== m.value) {
+        simEvents.push({ type: 'consent.marketing_changed', marketing: m.value, change: m.value ? 'granted' : 'withdrawn', source: m.source, mode: m.mode, version: m.version });
+      }
+    }
+    if (result.marketingAsked) sim.consent = { ...sim.consent, marketing_asked_at: clock };
     if (result.locale) sim.locale = result.locale;
     for (const doc of result.documents) {
       sim.document_counts.total++;
@@ -224,7 +235,13 @@ async function simulate({ definition, inputs = [], participant = {}, connectorMo
       node: state.current_node,
       awaiting: state.awaiting,
       status: state.status,
-      events: result.events.map(e => ({ type: e.type, ...e.data })),
+      events: simEvents,
+      // Participant effects of this step, as the runtime would apply them
+      effects: {
+        consent: result.consent,
+        marketing: result.marketing,
+        marketing_asked: result.marketingAsked,
+      },
       documents: result.documents,
       handoff: result.handoff,
     });

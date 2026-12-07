@@ -21,6 +21,7 @@ jest.mock('../src/services/eventService', () => ({ emitSafe: jest.fn(), emit: je
 jest.mock('../src/services/participantService', () => ({
   getOrCreate: jest.fn(),
   setOptOut: jest.fn(async (p, { status, source }) => ({ ...p, opt_out: { status, source } })),
+  setMarketingConsent: jest.fn(async (p, value, source) => ({ ...p, consent: { ...(p.consent || {}), marketing: value, marketing_source: source } })),
   normalizePhone: p => `+${String(p).replace(/\D/g, '')}`,
 }));
 
@@ -81,6 +82,13 @@ const expectOptedOut = (result, mode) => {
   expect(service.sendMessage).toHaveBeenCalledWith('447700900001', expect.stringContaining("won't receive any more messages"));
   expect(eventService.emitSafe).toHaveBeenCalledWith('opt_out', expect.objectContaining({ participant: 'part-1' }));
   expect(conversation.messages.map(m => m.code).filter(Boolean)).toContain('OPT_OUT');
+  // Opting out also withdraws the marketing consent
+  expect(participantService.setMarketingConsent).toHaveBeenCalledWith(
+    expect.objectContaining({ _id: 'part-1' }),
+    false,
+    'opt_out',
+    expect.objectContaining({ conversation: 'conv-1' })
+  );
 };
 
 test('opt-out is off by default for regular chatbots: "Stop" and "Cancelar" are normal messages', async () => {
@@ -202,4 +210,12 @@ test('opt_out settings: only the given keys change; bad values are rejected', ()
   expect(() => optOutService.applySettings(agent, { enabled: 'yes' })).toThrow('opt_out.enabled must be a boolean');
   expect(() => optOutService.applySettings(agent, { keywords: 'STOP' })).toThrow('array of strings');
   expect(() => optOutService.applySettings(agent, [])).toThrow('must be an object');
+});
+
+test('opting back in (opt_in_keywords) does not restore the marketing consent', async () => {
+  setAgent({ type: 'flow', flow_config: { flow_id: 'f1' }, opt_out: { opt_in_keywords: ['START'] } });
+  const result = await orchestrator.handleIncomingMessage(AGENT_ID, 'whatsapp', text('447700900001', 'start'));
+  expect(result.status).toBe('opted_in');
+  expect(participantService.setOptOut).toHaveBeenCalledWith(expect.objectContaining({ _id: 'part-1' }), expect.objectContaining({ status: false }));
+  expect(participantService.setMarketingConsent).not.toHaveBeenCalled();
 });
