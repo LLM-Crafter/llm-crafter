@@ -209,7 +209,7 @@ const systemTools = [
     name: 'current_time',
     display_name: 'Current Time',
     description:
-      'Get the current date and time. Returns current_date field in YYYY-MM-DD format for easy use in other tools. Call this ONCE at the start of calendar operations, then use the returned date for calculations.',
+      'Get the current date, day of the week and time. Returns current_date (YYYY-MM-DD), day_of_week, and upcoming_days (the next 14 dates with their weekday). Call this ONCE before any date-related task, and resolve relative dates ("today", "tomorrow", "next Monday") by looking them up in upcoming_days rather than calculating them. Pass the user\'s timezone when known.',
     category: 'utility',
     parameters_schema: {
       type: 'object',
@@ -240,7 +240,28 @@ const systemTools = [
         current_date: {
           type: 'string',
           description:
-            'Current date in YYYY-MM-DD format (e.g., "2025-10-28"). Use this for date calculations.',
+            'Current date in YYYY-MM-DD format (e.g., "2025-10-28") in the requested timezone.',
+        },
+        day_of_week: {
+          type: 'string',
+          description: 'Current day of the week (e.g., "Tuesday")',
+        },
+        local_time: {
+          type: 'string',
+          description: 'Current time as HH:mm (24h) in the requested timezone',
+        },
+        upcoming_days: {
+          type: 'array',
+          description:
+            'Today plus the next 13 days. Look up relative dates here ("tomorrow", "next Friday") instead of calculating them.',
+          items: {
+            type: 'object',
+            properties: {
+              date: { type: 'string' },
+              day_of_week: { type: 'string' },
+              relative: { type: 'string' },
+            },
+          },
         },
         current_time: {
           type: 'string',

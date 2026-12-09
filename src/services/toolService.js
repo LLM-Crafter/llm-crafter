@@ -780,7 +780,15 @@ class ToolService {
    * Current time tool handler
    */
   async currentTimeHandler(parameters, config) {
-    const { timezone = 'UTC', format = 'iso' } = parameters;
+    const { format = 'iso' } = parameters;
+    let { timezone = 'UTC' } = parameters;
+
+    // Fall back to UTC on an invalid timezone instead of throwing
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: timezone });
+    } catch {
+      timezone = 'UTC';
+    }
 
     const now = new Date();
 
@@ -791,22 +799,72 @@ class ToolService {
       formattedTime = Math.floor(now.getTime() / 1000);
     } else if (format === 'human') {
       formattedTime = now.toLocaleString('en-US', {
-        timeZone: timezone === 'UTC' ? 'UTC' : timezone,
+        timeZone: timezone,
+        weekday: 'long',
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
       });
     } else {
       formattedTime = now.toString();
     }
 
-    // Extract useful date components for easy reference
-    const date = new Date(now);
-    const year = date.getUTCFullYear();
-    const month = String(date.getUTCMonth() + 1).padStart(2, '0');
-    const day = String(date.getUTCDate()).padStart(2, '0');
-    const dateString = `${year}-${month}-${day}`;
+    // Date components in the requested timezone (not UTC), so "today" is
+    // correct for the user near midnight
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat('en-US', {
+        timeZone: timezone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+        weekday: 'long',
+      })
+        .formatToParts(now)
+        .map(p => [p.type, p.value])
+    );
+    const year = parseInt(parts.year);
+    const month = parseInt(parts.month);
+    const day = parseInt(parts.day);
+    const dateString = `${parts.year}-${parts.month}-${parts.day}`;
+    const localTime = `${parts.hour}:${parts.minute}`;
+    const dayOfWeek = parts.weekday;
+
+    // Pre-computed calendar for the next two weeks, so the model never has
+    // to do weekday arithmetic itself ("tomorrow", "next Monday", ...).
+    // Uses pure calendar math at UTC noon to avoid DST edge cases.
+    const WEEKDAYS = [
+      'Sunday',
+      'Monday',
+      'Tuesday',
+      'Wednesday',
+      'Thursday',
+      'Friday',
+      'Saturday',
+    ];
+    const upcomingDays = [];
+    for (let i = 0; i < 14; i++) {
+      const d = new Date(Date.UTC(year, month - 1, day + i, 12));
+      const entry = {
+        date: d.toISOString().slice(0, 10),
+        day_of_week: WEEKDAYS[d.getUTCDay()],
+      };
+      if (i === 0) entry.relative = 'today';
+      else if (i === 1) entry.relative = 'tomorrow';
+      else if (i < 8) entry.relative = `this coming ${entry.day_of_week}`;
+      else entry.relative = `${entry.day_of_week} of the following week`;
+      upcomingDays.push(entry);
+    }
 
     const result = {
       success: true,
       current_date: dateString, // Easy to parse: "2025-10-28"
+      day_of_week: dayOfWeek,
+      local_time: localTime,
       current_time: formattedTime,
       timestamp: formattedTime,
       timezone,
@@ -814,9 +872,10 @@ class ToolService {
       unix_timestamp: Math.floor(now.getTime() / 1000),
       iso_string: now.toISOString(),
       year,
-      month: parseInt(month),
-      day: parseInt(day),
-      message: `Current time retrieved successfully: ${dateString}`,
+      month,
+      day,
+      upcoming_days: upcomingDays,
+      message: `Today is ${dayOfWeek}, ${dateString}, ${localTime} (${timezone}). Use upcoming_days to resolve relative dates like "tomorrow" or "next Monday" instead of calculating them.`,
     };
 
     return result;
