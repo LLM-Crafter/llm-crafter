@@ -57,7 +57,7 @@
     "jsonwebtoken": "^9.0.2",
     "mailparser": "^3.9.28",
     "mammoth": "^1.10.0",
-    "mongoose": "^8.9.5",
+    "mongoose": "^8.24.10",
     "morgan": "^1.10.0",
     "multer": "^2.3.0",
     "mustache": "^4.2.0",
