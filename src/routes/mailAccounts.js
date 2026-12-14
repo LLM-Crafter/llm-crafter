@@ -57,6 +57,7 @@ const createValidators = [
   body('reply_policy.auto_send_min_confidence')
     .optional()
     .isFloat({ min: 0, max: 1 }),
+  body('reply_policy.sync_drafts_to_mailbox').optional().isBoolean(),
   body('triage').optional().isObject(),
   body('recipient_resolution').optional().isObject(),
   body('recipient_resolution.enabled').optional().isBoolean(),
@@ -90,6 +91,7 @@ const updateValidators = [
   body('reply_policy.auto_send_min_confidence')
     .optional()
     .isFloat({ min: 0, max: 1 }),
+  body('reply_policy.sync_drafts_to_mailbox').optional().isBoolean(),
   body('triage').optional().isObject(),
   body('recipient_resolution').optional().isObject(),
   body('recipient_resolution.enabled').optional().isBoolean(),

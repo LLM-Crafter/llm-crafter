@@ -135,6 +135,10 @@ const mailAccountSchema = new mongoose.Schema(
       // When the responder confidence is below auto_send_min_confidence we
       // still want a draft created so a human can review and send.
       draft_below_confidence: { type: Boolean, default: true },
+      // Mirror drafts into the mailbox (Gmail/Outlook Drafts, IMAP drafts
+      // folder). When false, drafts exist only in LLM Crafter and reach the
+      // mailbox only once a user sends them.
+      sync_drafts_to_mailbox: { type: Boolean, default: true },
       // Intents that should always be escalated to a human regardless of mode.
       escalate_intents: { type: [String], default: [] },
       // Safety rails — refuse to send more than N replies on the same thread
