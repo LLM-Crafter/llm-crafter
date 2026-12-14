@@ -5,8 +5,15 @@ const gmailApiService = require('./gmailApiService');
 const microsoftGraphService = require('./microsoftGraphService');
 const imapDraftTransport = require('./transports/imapDraftTransport');
 
+function syncEnabled(account) {
+  return account.reply_policy?.sync_drafts_to_mailbox !== false;
+}
+
 class DraftService {
   async create(account, outbound) {
+    if (!syncEnabled(account)) {
+      return null;
+    }
     if (['gmail', 'graph'].includes(account.provider)) {
       const providerService = account.provider === 'gmail'
         ? gmailApiService
@@ -44,6 +51,11 @@ class DraftService {
 
   async update(account, outbound) {
     if (!['gmail', 'graph'].includes(account.provider)) {
+      return null;
+    }
+    // A draft mirrored before sync was switched off must keep being updated:
+    // Gmail sends the stored draft as-is, so a stale copy would go out.
+    if (!syncEnabled(account) && !outbound.provider_draft_id) {
       return null;
     }
     const providerService = account.provider === 'gmail'
