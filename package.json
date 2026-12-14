@@ -82,5 +82,10 @@
     "nodemon": "^3.1.9",
     "prettier": "^3.4.2",
     "vitepress": "^1.6.4"
+  },
+  "overrides": {
+    "pptxgenjs": {
+      "image-size": "~2.1.0"
+    }
   }
 }
