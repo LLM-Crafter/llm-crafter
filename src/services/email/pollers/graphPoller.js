@@ -1,11 +1,9 @@
 'use strict';
 
 const MailAccount = require('../../../models/MailAccount');
-const jobQueue = require('../../jobQueueService');
 const microsoftGraphService = require('../microsoftGraphService');
+const rawEmailStore = require('../rawEmailStore');
 const sentPoller = require('./sentPoller');
-
-const INGEST_QUEUE = 'email.ingest';
 
 async function syncFolder(account, folder, deltaLink, result) {
   const delta = await microsoftGraphService.runDelta(account, folder, deltaLink);
@@ -34,15 +32,14 @@ async function syncFolder(account, folder, deltaLink, result) {
     }
 
     const externalId = `graph:${message.id}`;
-    const job = await jobQueue.enqueue(
-      INGEST_QUEUE,
+    const job = await rawEmailStore.enqueueIngest(
       {
         mail_account_id: account._id,
         external_id: externalId,
-        raw_base64: raw.toString('base64'),
         provider_message_id: message.id,
         provider_thread_id: message.conversationId
       },
+      raw,
       {
         dedupKey: `${account._id}:${externalId}`,
         context: {

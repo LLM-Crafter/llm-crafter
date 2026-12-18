@@ -730,6 +730,10 @@ produces the same `email.ingest` job payload:
 }
 ```
 
+Enqueue it with `rawEmailStore.enqueueIngest(payload, rawBuffer, opts)` rather
+than building `raw_base64` yourself: mail over 4 MB is stored in GridFS and the
+job carries `raw_file_id` instead, because a MongoDB document cannot exceed 16 MB.
+
 Planned providers (pre-wired in `MailAccount.provider` enum):
 
 - **Gmail watch + Pub/Sub** (`provider: gmail`, `ingest_mode: oauth_push`)

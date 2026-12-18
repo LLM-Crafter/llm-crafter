@@ -7,7 +7,8 @@
  *   {
  *     mail_account_id: string,
  *     external_id: string,                  // provider-specific id (e.g. "uidvalidity:uid")
- *     raw_base64: string,                   // raw RFC822 bytes
+ *     raw_base64?: string,                  // raw RFC822 bytes (typical mail)
+ *     raw_file_id?: string,                 // …or their GridFS id (large mail, see rawEmailStore)
  *     envelope_message_id?: string,
  *     envelope_from?: string,
  *     envelope_subject?: string,
@@ -31,6 +32,7 @@ const ProcessedEmail = require('../../../models/ProcessedEmail');
 const jobQueue = require('../../jobQueueService');
 const emailParser = require('../emailParser');
 const emailAgentService = require('../emailAgentService');
+const rawEmailStore = require('../rawEmailStore');
 
 const QUEUE_NAME = 'email.ingest';
 
@@ -39,6 +41,7 @@ async function handleIngestJob(payload, job) {
     mail_account_id,
     external_id,
     raw_base64,
+    raw_file_id,
     envelope_message_id,
     envelope_from,
     envelope_subject,
@@ -46,7 +49,7 @@ async function handleIngestJob(payload, job) {
     provider_thread_id,
   } = payload;
 
-  if (!mail_account_id || !external_id || !raw_base64) {
+  if (!mail_account_id || !external_id || !(raw_base64 || raw_file_id)) {
     throw new Error('Invalid ingest payload: missing required fields');
   }
 
@@ -80,13 +83,19 @@ async function handleIngestJob(payload, job) {
     console.log(
       `[IngestWorker] already processed external_id=${external_id} outcome=${processedEmail.outcome} — skipping`
     );
+    // Keep the raw file of a failed email so it can still be recovered.
+    if (processedEmail.outcome !== 'failed') {
+      await rawEmailStore.remove(raw_file_id);
+    }
     return;
   }
 
   // ── 2. Parse ───────────────────────────────────────────────────────────
+  // Loaded outside the try: a storage error is transient and must be retried,
+  // not recorded as a parse failure.
+  const raw = await rawEmailStore.load(payload);
   let email;
   try {
-    const raw = Buffer.from(raw_base64, 'base64');
     email = await emailParser.parseRaw(raw);
     console.log(
       `[IngestWorker] parsed job=${job._id} raw_bytes=${raw.length} body_text_len=${email.body_text?.length ?? 0} body_html_len=${email.body_html?.length ?? 0} attachments=${email.attachments?.length ?? 0}`
@@ -109,6 +118,7 @@ async function handleIngestJob(payload, job) {
     providerThreadId:
       provider_thread_id || job.context?.provider_thread_id || null,
   });
+  await rawEmailStore.remove(raw_file_id);
 
   console.log(
     `[IngestWorker] done job=${job._id} external_id=${external_id} status=${result?.status} outbound_state=${result?.outbound_state ?? 'n/a'}`

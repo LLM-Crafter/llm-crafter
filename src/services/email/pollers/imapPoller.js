@@ -20,7 +20,7 @@
 const { ImapFlow } = require('imapflow');
 
 const MailAccount = require('../../../models/MailAccount');
-const jobQueue = require('../../jobQueueService');
+const rawEmailStore = require('../rawEmailStore');
 const gmailOAuthService = require('../gmailOAuthService');
 
 const QUEUE_NAME = 'email.ingest';
@@ -163,20 +163,18 @@ async function pollAccount(account) {
         // Enqueue the ingest job with dedup. If a previous poll already
         // queued this UID (e.g. crash between enqueue and last_uid update)
         // the dedup index drops the duplicate silently.
-        const job = await jobQueue.enqueue(
-          QUEUE_NAME,
+        // The raw bytes travel with the job so the worker doesn't have to
+        // re-open IMAP (see rawEmailStore for how large mail is handled).
+        const job = await rawEmailStore.enqueueIngest(
           {
             mail_account_id: account._id,
             external_id: externalId,
-            // We embed the raw bytes inline so the worker doesn't have to
-            // re-open IMAP. For very large attachments this could be moved
-            // to object storage later — base64 inline is fine for typical mail.
-            raw_base64: rawBuffer.toString('base64'),
             envelope_message_id: msg.envelope?.messageId || null,
             envelope_from:
               msg.envelope?.from?.[0]?.address?.toLowerCase() || null,
             envelope_subject: msg.envelope?.subject || null,
           },
+          rawBuffer,
           {
             dedupKey: `${account._id}:${externalId}`,
             context: {

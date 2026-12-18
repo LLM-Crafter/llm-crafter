@@ -44,11 +44,25 @@ function normaliseHeaders(headerMap) {
   return out;
 }
 
+// The HTML body is stored on the Conversation, a single MongoDB document shared
+// by the whole thread (16 MB limit).
+const MAX_HTML_CHARS = 2_000_000;
+
 /**
  * @param {Buffer|string} raw - raw RFC822 bytes (from IMAP FETCH or webhook)
  */
 async function parseRaw(raw) {
-  const parsed = await simpleParser(raw, { skipImageLinks: false });
+  let parsed = await simpleParser(raw, { skipImageLinks: false });
+
+  // mailparser inlines embedded images into the HTML as base64. When that makes
+  // it too large, keep the original `cid:` links — the images themselves are
+  // still in `attachments`. Fall back to the text body if it is still too large.
+  if (parsed.html && parsed.html.length > MAX_HTML_CHARS) {
+    parsed = await simpleParser(raw, { skipImageLinks: true });
+    if (parsed.html && parsed.html.length > MAX_HTML_CHARS) {
+      parsed.html = null;
+    }
+  }
 
   const fromValue = parsed.from?.value?.[0] || {};
   const fromAddress = (fromValue.address || '').toLowerCase();

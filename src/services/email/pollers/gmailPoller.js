@@ -1,11 +1,9 @@
 'use strict';
 
 const MailAccount = require('../../../models/MailAccount');
-const jobQueue = require('../../jobQueueService');
 const gmailApiService = require('../gmailApiService');
+const rawEmailStore = require('../rawEmailStore');
 const sentPoller = require('./sentPoller');
-
-const QUEUE_NAME = 'email.ingest';
 
 async function pollAccount(account) {
   const result = {
@@ -91,15 +89,14 @@ async function pollAccount(account) {
           }
 
           const externalId = `gmail:${fetched.messageId}`;
-          const job = await jobQueue.enqueue(
-            QUEUE_NAME,
+          const job = await rawEmailStore.enqueueIngest(
             {
               mail_account_id: account._id,
               external_id: externalId,
-              raw_base64: fetched.raw.toString('base64'),
               provider_message_id: fetched.messageId,
               provider_thread_id: fetched.threadId
             },
+            fetched.raw,
             {
               dedupKey: `${account._id}:${externalId}`,
               context: {
