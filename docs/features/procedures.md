@@ -26,7 +26,7 @@ The response body gains no new top-level fields today — a running procedure's 
 
 ## How it works
 
-Each incoming user message goes through this pipeline (in `procedureService.processTurn`, called right after language detection, before reasoning starts):
+Each incoming user message goes through this pipeline (in `procedureService.processTurn`, called before reasoning starts, while the user's language is being detected):
 
 1. **Match** — if no procedure is currently active on the conversation, the user's message is compared (via an LLM call) against every enabled procedure's `trigger.description` / `trigger.examples`. Matching is semantic, not keyword-based — "will you pay for a broken pipe" can match a refund procedure even without the word "refund". At most one procedure can be active per conversation at a time.
 2. **Snapshot** — once a procedure matches, its definition is copied onto the conversation as `procedure_state.procedure_snapshot`. Later edits to the agent's `procedures` never change an already-running conversation.

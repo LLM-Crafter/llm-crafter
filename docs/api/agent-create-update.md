@@ -38,6 +38,7 @@ All fields marked **required** apply to `POST`. For `PUT` every field is optiona
 | `llm_settings.parameters.frequency_penalty` | number  | no       | `0`     | `-2` – `2`. Ignored on the `openai` provider, whose Responses API has no such setting                    |
 | `llm_settings.parameters.presence_penalty`  | number  | no       | `0`     | `-2` – `2`. Ignored on the `openai` provider, whose Responses API has no such setting                    |
 | `llm_settings.parameters.reasoning_effort`  | string  | no       | `null`  | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`. Only sent when set; supported values vary per model |
+| `llm_settings.parameters.service_tier`      | string  | no       | `null`  | `default`, `fast`, `ultrafast`. OpenAI only: faster processing at a higher price. `null` sends no tier, so the OpenAI project's setting applies. See [Service tiers](../features/service-tiers-and-pricing.md) |
 
 ---
 
@@ -85,11 +86,15 @@ Tool results from earlier turns go back into the prompt, so the agent can answer
 | ------------------------------ | ------- | ------- | ------------------------------------------------------------------------------------------------ |
 | `enable_small_agent_graph`     | boolean | `false` | Route reasoning through a planner → responder → critic pipeline instead of the single ReAct loop |
 | `graph_enable_critic`          | boolean | `true`  | Run the critic validation step after the responder (only relevant when graph mode is on)         |
+| `graph_responder_funnel_state` | boolean | `true`  | Show the planner's funnel state to the responder. `false` leaves it out, which lets the responder start while the planner's last round is still running (native planner). See [Early responder](../features/graph-agents.md#early-responder) |
 | `graph_planner_mode`           | string  | `native` | `native`: the planner uses the provider's tool calling and sees every batch of tool results before deciding what to do next. `json`: the older JSON-plan rounds. Native falls back to JSON automatically if the provider rejects tool calling |
 | `graph_models.planner_model`   | string  | `null`  | Model override for the planner step. Falls back to `llm_settings.model` when `null`              |
 | `graph_models.responder_model` | string  | `null`  | Model override for the responder step                                                            |
 | `graph_models.critic_model`    | string  | `null`  | Model override for the critic step                                                               |
 | `graph_models.selector_model`  | string  | `null`  | Model that selects [skills](../features/skills.md). Falls back to a small model from the agent's provider, then `llm_settings.model` |
+| `graph_models.planner_service_tier`   | string | `null` | Service tier for the planner step (`default`, `fast`, `ultrafast`). Overrides `llm_settings.parameters.service_tier` |
+| `graph_models.responder_service_tier` | string | `null` | Service tier for the responder step                                                              |
+| `graph_models.critic_service_tier`    | string | `null` | Service tier for the critic step                                                                 |
 | `skill_selection.yes_threshold` | number | `0.7`   | Jev probability at or above which a skill is activated                                            |
 | `skill_selection.no_threshold` | number  | `0.3`   | Jev probability at or below which a skill is not activated. If any value falls in between, the selector model judges all skills and decides |
 | `skill_selection.max_active`   | integer | `3`     | Most skills active at once                                                                        |

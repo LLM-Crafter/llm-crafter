@@ -1,5 +1,10 @@
 const OpenAI = require('openai');
 const { Anthropic } = require('@anthropic-ai/sdk');
+const {
+  calculateTokenCost,
+  normalizeServiceTier,
+  supportedServiceTiers,
+} = require('../config/modelPricing');
 
 // Claude models that reject non-default sampling params (temperature/top_p)
 // and support the "xhigh" effort level.
@@ -17,7 +22,14 @@ const OPENAI_CHAT_ONLY_MODELS = /-search-(api|preview)$/i;
 const OPENAI_REASONING_MODELS = /^(gpt-[56](\.\d+)?(-|$)|o\d(-|$))/i;
 const OPENAI_NO_EFFORT_MODELS = /-(pro|chat-latest|search-api)$/i;
 // Parameters that some models reject, and that a request can safely run without.
-const RESPONSES_DROPPABLE_PARAMETERS = ['temperature', 'top_p', 'reasoning'];
+const RESPONSES_DROPPABLE_PARAMETERS = ['temperature', 'top_p', 'reasoning', 'service_tier'];
+// The agent's service tier -> OpenAI's service_tier value. Fast mode is sent by
+// its older name, "priority", which OpenAI still accepts and reports back.
+const OPENAI_SERVICE_TIERS = { default: 'default', fast: 'priority', ultrafast: 'ultrafast' };
+// "model:service_tier" pairs OpenAI rejected, so later requests skip the tier
+// instead of paying for another rejection.
+const rejectedServiceTiers = new Set();
+const warnedServiceTiers = new Set();
 const RESPONSES_MIN_OUTPUT_TOKENS = 16;
 const ANTHROPIC_FALLBACK_BETA = 'server-side-fallback-2026-07-01';
 
@@ -29,391 +41,6 @@ const ANTHROPIC_FINISH_REASONS = {
   max_tokens: 'length',
   tool_use: 'tool_calls',
   refusal: 'content_filter',
-};
-
-// Price per 1K tokens (as of current OpenAI pricing)
-const PRICING = {
-  openai: {
-    // GPT-6 series — short-context pricing (long context is 2x input/cached, 1.5x output)
-    'gpt-6-astra': {
-      input: 0.01, // $10.00 per million tokens input
-      cachedInput: 0.001, // $1.00 per million tokens cached input
-      output: 0.05, // $50.00 per million tokens output
-    },
-    'gpt-6.1-sol': {
-      input: 0.002, // $2.00 per million tokens input
-      cachedInput: 0.0001, // $0.10 per million tokens cached input
-      output: 0.01, // $10.00 per million tokens output
-    },
-    'gpt-6.1-terra': {
-      input: 0.001, // $1.00 per million tokens input
-      cachedInput: 0.00005, // $0.05 per million tokens cached input
-      output: 0.005, // $5.00 per million tokens output
-    },
-    'gpt-6-luna': {
-      input: 0.0001, // $0.10 per million tokens input
-      cachedInput: 0.00001, // $0.01 per million tokens cached input
-      output: 0.0005, // $0.50 per million tokens output
-    },
-    'gpt-5.6-sol': {
-      input: 0.004, // $4.00 per million tokens input
-      output: 0.02, // $20.00 per million tokens output
-    },
-    'gpt-5.6-terra': {
-      input: 0.002, // $2.00 per million tokens input
-      output: 0.012, // $12.00 per million tokens output
-    },
-    'gpt-5.6-luna': {
-      input: 0.0002, // $0.20 per million tokens input
-      output: 0.0012, // $1.20 per million tokens output
-    },
-    'gpt-5.6-cyber': {
-      input: 0.0125, // $12.50 per million tokens input
-      output: 0.075, // $75.00 per million tokens output
-    },
-    'gpt-5.5': {
-      input: 0.005, // $5.00 per million tokens input
-      output: 0.03, // $30.00 per million tokens output
-    },
-    'gpt-5.5-pro': {
-      input: 0.03, // $30.00 per million tokens input
-      output: 0.18, // $180.00 per million tokens output
-    },
-    'gpt-5.5-cyber': {
-      input: 0.0125, // $12.50 per million tokens input
-      output: 0.075, // $75.00 per million tokens output
-    },
-    'gpt-5.4': {
-      input: 0.0025, // $2.50 per million tokens input
-      output: 0.015, // $15.00 per million tokens output
-    },
-    'gpt-5.4-mini': {
-      input: 0.00075, // $0.75 per million tokens input
-      output: 0.0045, // $4.50 per million tokens output
-    },
-    'gpt-5.4-nano': {
-      input: 0.0002, // $0.20 per million tokens input
-      output: 0.00125, // $1.25 per million tokens output
-    },
-    'gpt-5.4-pro': {
-      input: 0.03, // $30.00 per million tokens input
-      output: 0.18, // $180.00 per million tokens output
-    },
-    'gpt-5.3-codex': {
-      input: 0.00175, // $1.75 per million tokens input
-      output: 0.014, // $14.00 per million tokens output
-    },
-    'gpt-5.2': {
-      input: 0.00175, // $1.75 per million tokens input
-      output: 0.014, // $14.00 per million tokens output
-    },
-    'gpt-5.2-pro': {
-      input: 0.021, // $21.00 per million tokens input
-      output: 0.168, // $168.00 per million tokens output
-    },
-    'gpt-5.1': {
-      input: 0.00125, // $1.25 per million tokens input
-      output: 0.01, // $10.00 per million tokens output
-    },
-    'gpt-5.1-pro': {
-      input: 0.015, // Not separately listed; estimated from gpt-5-pro/gpt-5.x-pro ratio
-      output: 0.12,
-    },
-    'gpt-5': {
-      input: 0.00125, // $1.25 per million tokens input
-      output: 0.01, // $10.00 per million tokens output
-    },
-    'gpt-5-mini': {
-      input: 0.00025, // $0.25 per million tokens input
-      output: 0.002, // $2.00 per million tokens output
-    },
-    'gpt-5-nano': {
-      input: 0.00005, // $0.05 per million tokens input
-      output: 0.0004, // $0.40 per million tokens output
-    },
-    'gpt-5-pro': {
-      input: 0.015, // $15.00 per million tokens input
-      output: 0.12, // $120.00 per million tokens output
-    },
-    'gpt-4.1': {
-      input: 0.002, // $2.00 per million tokens input
-      output: 0.008, // $8.00 per million tokens output
-    },
-    'gpt-4.1-mini': {
-      input: 0.0004, // $0.40 per million tokens input
-      output: 0.0016, // $1.60 per million tokens output
-    },
-    'gpt-4.1-nano': {
-      input: 0.0001, // $0.10 per million tokens input
-      output: 0.0004, // $0.40 per million tokens output
-    },
-    'gpt-4o': {
-      input: 0.0025, // $2.50 per million tokens input
-      output: 0.01, // $10.00 per million tokens output
-    },
-    'gpt-4o-mini': {
-      input: 0.00015, // $0.15 per million tokens input
-      output: 0.0006, // $0.60 per million tokens output
-    },
-    'gpt-4': {
-      input: 0.03, // $30.00 per million tokens input
-      output: 0.06, // $60.00 per million tokens output
-    },
-    'gpt-4-turbo': {
-      input: 0.01, // $10.00 per million tokens input
-      output: 0.03, // $30.00 per million tokens output
-    },
-    'gpt-3.5-turbo': {
-      input: 0.0005, // $0.50 per million tokens input
-      output: 0.0015, // $1.50 per million tokens output
-    },
-    o1: {
-      input: 0.015, // $15.00 per million tokens input
-      output: 0.06, // $60.00 per million tokens output
-    },
-    'o1-pro': {
-      input: 0.15, // $150.00 per million tokens input
-      output: 0.6, // $600.00 per million tokens output
-    },
-    o3: {
-      input: 0.002, // $2.00 per million tokens input
-      output: 0.008, // $8.00 per million tokens output
-    },
-    'o3-pro': {
-      input: 0.02, // $20.00 per million tokens input
-      output: 0.08, // $80.00 per million tokens output
-    },
-    'o3-mini': {
-      input: 0.0011, // $1.10 per million tokens input
-      output: 0.0044, // $4.40 per million tokens output
-    },
-    'o4-mini': {
-      input: 0.0011, // $1.10 per million tokens input
-      output: 0.0044, // $4.40 per million tokens output
-    },
-    'gpt-5-search-api': {
-      input: 0.00125, // $1.25 per million tokens input
-      output: 0.01, // $10.00 per million tokens output
-    },
-    'chat-latest': {
-      input: 0.005, // $5.00 per million tokens input
-      output: 0.03, // $30.00 per million tokens output
-    },
-    'gpt-oss-120b': {
-      input: 0, // Free/open-weight models with no pricing info available
-      output: 0,
-    },
-    'gpt-oss-20b': {
-      input: 0,
-      output: 0,
-    },
-    'text-embedding-3-large': {
-      input: 0.00013, // $0.13 per million tokens
-      output: 0,
-    },
-    'text-embedding-3-small': {
-      input: 0.00002, // $0.02 per million tokens
-      output: 0,
-    },
-    'text-embedding-ada-002': {
-      input: 0.0001, // $0.10 per million tokens
-      output: 0,
-    },
-    'davinci-002': {
-      input: 0.002, // $2.00 per million tokens input
-      output: 0.002, // $2.00 per million tokens output
-    },
-    'babbage-002': {
-      input: 0.0004, // $0.40 per million tokens input
-      output: 0.0004, // $0.40 per million tokens output
-    },
-    'omni-moderation-latest': {
-      input: 0, // Free
-      output: 0,
-    },
-  },
-  anthropic: {
-    // Cache reads default to 10% of input (cachedInput overrides it).
-    // Claude Fable 5.1 — $10 / MTok input, $50 / MTok output, $0.25 / MTok cache reads
-    'claude-fable-5-1': {
-      input: 0.01,
-      output: 0.05,
-      cachedInput: 0.00025,
-    },
-    // Claude Mythos 5.1 (Project Glasswing only) — same pricing as Fable 5.1
-    'claude-mythos-5-1': {
-      input: 0.01,
-      output: 0.05,
-      cachedInput: 0.00025,
-    },
-    // Claude Fable 5 — $10 / MTok input, $50 / MTok output
-    'claude-fable-5': {
-      input: 0.01,
-      output: 0.05,
-    },
-    // Claude Mythos 5 (limited availability) — $10 / MTok input, $50 / MTok output
-    'claude-mythos-5': {
-      input: 0.01,
-      output: 0.05,
-    },
-    // Claude Opus 5.5 — $4 / MTok input, $20 / MTok output, $0.20 / MTok cache reads
-    'claude-opus-5-5': {
-      input: 0.004,
-      output: 0.02,
-      cachedInput: 0.0002,
-    },
-    // Claude Opus 5 — $5 / MTok input, $25 / MTok output
-    'claude-opus-5': {
-      input: 0.005,
-      output: 0.025,
-    },
-    // Claude Opus 4.8 — $5 / MTok input, $25 / MTok output
-    'claude-opus-4-8': {
-      input: 0.005,
-      output: 0.025,
-    },
-    // Claude Opus 4.7 — $5 / MTok input, $25 / MTok output
-    'claude-opus-4-7': {
-      input: 0.005,
-      output: 0.025,
-    },
-    // Claude Opus 4.6 — $5 / MTok input, $25 / MTok output
-    'claude-opus-4-6': {
-      input: 0.005,
-      output: 0.025,
-    },
-    // Claude Opus 4.5 — $5 / MTok input, $25 / MTok output
-    'claude-opus-4-5-20251101': {
-      input: 0.005,
-      output: 0.025,
-    },
-    // Claude Sonnet 5.5 — $2 / MTok input, $10 / MTok output
-    'claude-sonnet-5-5': {
-      input: 0.002,
-      output: 0.01,
-    },
-    // Claude Sonnet 5 — $2 / MTok input, $10 / MTok output (standard pricing)
-    'claude-sonnet-5': {
-      input: 0.002,
-      output: 0.01,
-    },
-    // Claude Sonnet 4.6 — $3 / MTok input, $15 / MTok output
-    'claude-sonnet-4-6': {
-      input: 0.003,
-      output: 0.015,
-    },
-    // Claude Sonnet 4.5 — $3 / MTok input, $15 / MTok output
-    'claude-sonnet-4-5-20250929': {
-      input: 0.003,
-      output: 0.015,
-    },
-    // Claude Haiku 5.5 — $0.10 / MTok input, $0.50 / MTok output
-    // (prompts up to 100K tokens; $0.50 / $2.50 beyond — not modeled here)
-    'claude-haiku-5-5': {
-      input: 0.0001,
-      output: 0.0005,
-    },
-    // Claude Haiku 4.5 — $1 / MTok input, $5 / MTok output
-    'claude-haiku-4-5-20251001': {
-      input: 0.001,
-      output: 0.005,
-    },
-  },
-  deepseek: {
-    'deepseek-chat': {
-      input: 0.00014,
-      output: 0.00028,
-    },
-    'deepseek-reasoner': {
-      input: 0.00055,
-      output: 0.00219, // Update with actual Deepseek pricing
-    },
-  },
-  openrouter: {
-    'deepseek/deepseek-r1:free': {
-      input: 0,
-      output: 0,
-    },
-    'deepseek/deepseek-chat': {
-      input: 0.00014,
-      output: 0.00028,
-    },
-  },
-  xai: {
-    // Prices per 1M tokens divided by 1000 for per 1K tokens.
-    // Short-context rates (<200k prompt tokens); at >=200k the whole request is
-    // billed at 2x — not modeled here.
-    // Grok 4.5+ series
-    'grok-4.7': {
-      input: 0.002, // $2.00 per million tokens input
-      output: 0.006, // $6.00 per million tokens output
-    },
-    'grok-4.6': {
-      input: 0.002, // $2.00 per million tokens input
-      output: 0.006, // $6.00 per million tokens output
-    },
-    'grok-4.5': {
-      input: 0.002, // $2.00 per million tokens input
-      output: 0.006, // $6.00 per million tokens output
-    },
-    // Grok 4.3 / 4.20 series
-    'grok-4.3': {
-      input: 0.00125, // $1.25 per million tokens input
-      output: 0.0025, // $2.50 per million tokens output
-    },
-    'grok-4.20-0309-reasoning': {
-      input: 0.00125, // $1.25 per million tokens input
-      output: 0.0025, // $2.50 per million tokens output
-    },
-    'grok-4.20-0309-non-reasoning': {
-      input: 0.00125, // $1.25 per million tokens input
-      output: 0.0025, // $2.50 per million tokens output
-    },
-    'grok-4.20-multi-agent-0309': {
-      input: 0.00125, // $1.25 per million tokens input
-      output: 0.0025, // $2.50 per million tokens output
-    },
-    // Specialized coding model
-    'grok-build-0.1': {
-      input: 0.001, // $1.00 per million tokens input
-      output: 0.002, // $2.00 per million tokens output
-    },
-    // Image generation (per image, not per token)
-    'grok-imagine-image-2.0': {
-      input: 0, // Text input has no cost
-      output: 0.04, // $0.04 per image
-    },
-    'grok-imagine-image': {
-      input: 0, // Text input has no cost
-      output: 0.02, // $0.02 per image
-    },
-    // Retired May 15, 2026 — redirected requests are billed at grok-4.3 rates
-    'grok-4-fast-reasoning': {
-      input: 0.00125,
-      output: 0.0025,
-    },
-    'grok-4-fast-non-reasoning': {
-      input: 0.00125,
-      output: 0.0025,
-    },
-    'grok-code-fast-1': {
-      input: 0.00125,
-      output: 0.0025,
-    },
-    'grok-3': {
-      input: 0.00125,
-      output: 0.0025,
-    },
-    // Legacy — no longer on xAI's model list; last published pricing
-    'grok-4': {
-      input: 0.003, // $3.00 per million tokens input
-      output: 0.015, // $15.00 per million tokens output
-    },
-    'grok-3-mini': {
-      input: 0.0003, // $0.30 per million tokens input
-      output: 0.0005, // $0.50 per million tokens output
-    },
-  },
 };
 
 class OpenAIService {
@@ -451,33 +78,97 @@ class OpenAIService {
     }
   }
 
-  calculateCost(model, promptTokens, completionTokens, cachedTokens = 0, cacheWriteTokens = 0) {
-    console.log(this.provider);
-    console.log(model);
-    const pricing = PRICING[this.provider]?.[model];
-    if (!pricing) {
-      return 0;
+  /**
+   * Cost in US dollars of one request; see config/modelPricing. serviceTier is
+   * the tier the response reports, since OpenAI can serve a request on a
+   * different tier than the one asked for.
+   */
+  calculateCost(model, promptTokens, completionTokens, cachedTokens = 0, cacheWriteTokens = 0, serviceTier = null) {
+    return calculateTokenCost({
+      provider: this.provider,
+      model,
+      promptTokens,
+      completionTokens,
+      cachedTokens,
+      cacheWriteTokens,
+      serviceTier,
+    });
+  }
+
+  /**
+   * The service_tier value to send for the agent's service tier setting, or null
+   * to send none. Only OpenAI gets one: other providers reject the parameter or,
+   * like Anthropic, give it a different meaning. A tier the model doesn't offer
+   * is left out, so the request runs on the standard tier.
+   */
+  requestServiceTier(model, serviceTier) {
+    const value = OPENAI_SERVICE_TIERS[serviceTier];
+    if (!value || this.provider?.toLowerCase() !== 'openai') {
+      return null;
     }
-
-    // For OpenAI and Anthropic, cached tokens use the model's cachedInput rate, or
-    // 10% of the normal input cost. Anthropic cache writes cost 1.25x input.
-    let inputCost = (promptTokens / 1000) * pricing.input;
-    if (
-      (this.provider === 'openai' || this.provider === 'anthropic') &&
-      (cachedTokens > 0 || cacheWriteTokens > 0)
-    ) {
-      // Calculate cost for non-cached tokens at full price
-      const nonCachedTokens = promptTokens - cachedTokens - cacheWriteTokens;
-      const nonCachedCost = (nonCachedTokens / 1000) * pricing.input;
-      const cachedRate = pricing.cachedInput ?? pricing.input * 0.1;
-      const cachedCost = (cachedTokens / 1000) * cachedRate;
-      const cacheWriteCost = (cacheWriteTokens / 1000) * pricing.input * 1.25;
-      inputCost = nonCachedCost + cachedCost + cacheWriteCost;
+    if (value === 'default') {
+      return value;
     }
+    const supported = supportedServiceTiers('openai', model);
+    const rejected = rejectedServiceTiers.has(`${model}:${value}`);
+    if (rejected || (supported && !supported.includes(serviceTier))) {
+      if (!warnedServiceTiers.has(`${model}:${value}`)) {
+        warnedServiceTiers.add(`${model}:${value}`);
+        console.warn(`[OpenAI] ${model} doesn't offer the ${serviceTier} service tier; using the standard tier.`);
+      }
+      return null;
+    }
+    return value;
+  }
 
-    const outputCost = (completionTokens / 1000) * pricing.output;
+  /** True when OpenAI refused the requested service tier, rather than failing the request for another reason. */
+  isServiceTierRejectedError(error) {
+    if (error?.status === 429) {
+      return false;
+    }
+    return error?.param === 'service_tier' || /service[_ ]tier|ultrafast/i.test(error?.message || '');
+  }
 
-    return inputCost + outputCost;
+  rememberRejectedServiceTier(model, value) {
+    rejectedServiceTiers.add(`${model}:${value}`);
+    warnedServiceTiers.add(`${model}:${value}`);
+    console.warn(`[OpenAI] ${model} rejected service_tier "${value}"; using the standard tier.`);
+  }
+
+  /**
+   * usage.service_tier: the tier that served the request, in our names. Left out
+   * when no tier was asked for and the standard tier served it.
+   */
+  usageServiceTier(requested, returned) {
+    const tier = normalizeServiceTier(returned);
+    if (!tier || (!requested && tier === 'default')) {
+      return {};
+    }
+    return { service_tier: tier };
+  }
+
+  /**
+   * Chat Completions create, retrying without a custom temperature or a service
+   * tier when the model rejects them.
+   */
+  async createChatCompletion(options) {
+    const attempt = { ...options };
+    for (let tries = 0; tries < 2; tries++) {
+      try {
+        return await this.client.chat.completions.create(attempt);
+      } catch (err) {
+        // Fallback for models unknown to isFixedTemperatureModel that still reject a custom temperature.
+        if (this.isTemperatureUnsupportedError(err) && 'temperature' in attempt) {
+          delete attempt.temperature;
+        } else if ('service_tier' in attempt && this.isServiceTierRejectedError(err)) {
+          this.rememberRejectedServiceTier(attempt.model, attempt.service_tier);
+          delete attempt.service_tier;
+        } else {
+          throw err;
+        }
+      }
+    }
+    return this.client.chat.completions.create(attempt);
   }
 
   /**
@@ -585,6 +276,12 @@ class OpenAIService {
       delete mappedParams.reasoning_effort;
     }
 
+    delete mappedParams.service_tier;
+    const serviceTier = this.requestServiceTier(model, parameters?.service_tier);
+    if (serviceTier) {
+      mappedParams.service_tier = serviceTier;
+    }
+
     if (this.provider === 'google') {
       delete mappedParams.frequency_penalty;
       delete mappedParams.presence_penalty;
@@ -656,18 +353,7 @@ class OpenAIService {
     }
 
     try {
-      let completion;
-      try {
-        completion = await this.client.chat.completions.create(completionOptions);
-      } catch (err) {
-        // Fallback for models unknown to isFixedTemperatureModel that still reject a custom temperature.
-        if (this.isTemperatureUnsupportedError(err) && 'temperature' in completionOptions) {
-          delete completionOptions.temperature;
-          completion = await this.client.chat.completions.create(completionOptions);
-        } else {
-          throw err;
-        }
-      }
+      const completion = await this.createChatCompletion(completionOptions);
 
       if (!completion.choices || completion.choices.length === 0) {
         throw new Error('No completion choices returned');
@@ -682,7 +368,9 @@ class OpenAIService {
         model,
         usage.prompt_tokens,
         usage.completion_tokens,
-        cachedTokens
+        cachedTokens,
+        usage.prompt_tokens_details?.cache_write_tokens ?? 0,
+        completion.service_tier
       );
 
       return {
@@ -694,6 +382,7 @@ class OpenAIService {
           total_tokens: usage.total_tokens,
           cached_tokens: cachedTokens,
           cost,
+          ...this.usageServiceTier(completionOptions.service_tier, completion.service_tier),
         },
       };
     } catch (error) {
@@ -751,25 +440,17 @@ class OpenAIService {
     }
 
     try {
-      let stream;
-      try {
-        stream = await this.client.chat.completions.create(streamOptions);
-      } catch (err) {
-        // Fallback for models unknown to isFixedTemperatureModel that still reject a custom temperature.
-        if (this.isTemperatureUnsupportedError(err) && 'temperature' in streamOptions) {
-          delete streamOptions.temperature;
-          stream = await this.client.chat.completions.create(streamOptions);
-        } else {
-          throw err;
-        }
-      }
+      const stream = await this.createChatCompletion(streamOptions);
 
       let fullContent = '';
       let promptTokens = 0;
       let completionTokens = 0;
       let cachedTokens = 0;
+      let cacheWriteTokens = 0;
+      let servedTier = null;
 
       for await (const chunk of stream) {
+        servedTier = chunk.service_tier || servedTier;
         const delta = chunk.choices[0]?.delta?.content;
         if (delta) {
           fullContent += delta;
@@ -783,6 +464,7 @@ class OpenAIService {
           promptTokens = chunk.usage.prompt_tokens;
           completionTokens = chunk.usage.completion_tokens;
           cachedTokens = chunk.usage.prompt_tokens_details?.cached_tokens ?? 0;
+          cacheWriteTokens = chunk.usage.prompt_tokens_details?.cache_write_tokens ?? 0;
         }
       }
 
@@ -794,7 +476,7 @@ class OpenAIService {
         completionTokens = Math.ceil(fullContent.length / 4);
       }
 
-      const cost = this.calculateCost(model, promptTokens, completionTokens, cachedTokens);
+      const cost = this.calculateCost(model, promptTokens, completionTokens, cachedTokens, cacheWriteTokens, servedTier);
 
       return {
         content: fullContent,
@@ -805,6 +487,7 @@ class OpenAIService {
           total_tokens: promptTokens + completionTokens,
           cached_tokens: cachedTokens,
           cost,
+          ...this.usageServiceTier(streamOptions.service_tier, servedTier),
         },
       };
     } catch (error) {
@@ -983,17 +666,7 @@ class OpenAIService {
     };
 
     try {
-      let completion;
-      try {
-        completion = await this.client.chat.completions.create(completionOptions);
-      } catch (err) {
-        if (this.isTemperatureUnsupportedError(err) && 'temperature' in completionOptions) {
-          delete completionOptions.temperature;
-          completion = await this.client.chat.completions.create(completionOptions);
-        } else {
-          throw err;
-        }
-      }
+      const completion = await this.createChatCompletion(completionOptions);
 
       if (!completion.choices || completion.choices.length === 0) {
         throw new Error('No completion choices returned');
@@ -1025,7 +698,15 @@ class OpenAIService {
           completion_tokens: usage.completion_tokens,
           total_tokens: usage.total_tokens,
           cached_tokens: cachedTokens,
-          cost: this.calculateCost(model, usage.prompt_tokens, usage.completion_tokens, cachedTokens),
+          cost: this.calculateCost(
+            model,
+            usage.prompt_tokens,
+            usage.completion_tokens,
+            cachedTokens,
+            usage.prompt_tokens_details?.cache_write_tokens ?? 0,
+            completion.service_tier
+          ),
+          ...this.usageServiceTier(completionOptions.service_tier, completion.service_tier),
         },
       };
     } catch (error) {
@@ -1082,6 +763,9 @@ class OpenAIService {
       message.match(/Unsupported parameter: '([^']+)'/i)?.[1] ||
       (this.isTemperatureUnsupportedError(error) ? 'temperature' : null);
     const parameter = named ? named.split('.')[0] : null;
+    if (!parameter && 'service_tier' in request && this.isServiceTierRejectedError(error)) {
+      return 'service_tier';
+    }
     return RESPONSES_DROPPABLE_PARAMETERS.includes(parameter) && parameter in request ? parameter : null;
   }
 
@@ -1096,7 +780,11 @@ class OpenAIService {
         if (!parameter) {
           throw error;
         }
-        console.warn(`[OpenAI] ${attempt.model} rejected "${parameter}"; retrying without it.`);
+        if (parameter === 'service_tier') {
+          this.rememberRejectedServiceTier(attempt.model, attempt.service_tier);
+        } else {
+          console.warn(`[OpenAI] ${attempt.model} rejected "${parameter}"; retrying without it.`);
+        }
         delete attempt[parameter];
       }
     }
@@ -1124,6 +812,10 @@ class OpenAIService {
     }
     if (parameters.reasoning_effort) {
       mapped.reasoning = { effort: parameters.reasoning_effort };
+    }
+    const serviceTier = this.requestServiceTier(model, parameters.service_tier);
+    if (serviceTier) {
+      mapped.service_tier = serviceTier;
     }
     return mapped;
   }
@@ -1191,16 +883,21 @@ class OpenAIService {
     return hasToolCalls ? 'tool_calls' : 'stop';
   }
 
-  responsesUsage(model, usage = {}) {
+  /** Usage in Chat Completions terms. request and response give the asked-for and the served service tier. */
+  responsesUsage(model, usage = {}, request = {}, response = null) {
     const promptTokens = usage.input_tokens || 0;
     const completionTokens = usage.output_tokens || 0;
     const cachedTokens = usage.input_tokens_details?.cached_tokens ?? 0;
+    const cacheWriteTokens = usage.input_tokens_details?.cache_write_tokens ?? 0;
     return {
       prompt_tokens: promptTokens,
       completion_tokens: completionTokens,
       total_tokens: usage.total_tokens ?? promptTokens + completionTokens,
       cached_tokens: cachedTokens,
-      cost: this.calculateCost(model, promptTokens, completionTokens, cachedTokens),
+      cost: this.calculateCost(
+        model, promptTokens, completionTokens, cachedTokens, cacheWriteTokens, response?.service_tier
+      ),
+      ...this.usageServiceTier(request.service_tier, response?.service_tier),
     };
   }
 
@@ -1217,7 +914,7 @@ class OpenAIService {
         return {
           content: this.responsesOutputText(response),
           finish_reason: this.responsesFinishReason(response),
-          usage: this.responsesUsage(model, response.usage),
+          usage: this.responsesUsage(model, response.usage, request, response),
         };
       }
 
@@ -1238,7 +935,7 @@ class OpenAIService {
       return {
         content,
         finish_reason: finalResponse ? this.responsesFinishReason(finalResponse) : 'stop',
-        usage: this.responsesUsage(model, finalResponse?.usage),
+        usage: this.responsesUsage(model, finalResponse?.usage, request, finalResponse),
       };
     } catch (error) {
       throw this.responsesError(error);
@@ -1284,7 +981,7 @@ class OpenAIService {
         tool_calls: toolCalls,
         assistantMessage: response.output || [],
         finish_reason: this.responsesFinishReason(response, toolCalls.length > 0),
-        usage: this.responsesUsage(model, response.usage),
+        usage: this.responsesUsage(model, response.usage, request, response),
       };
     } catch (error) {
       throw this.responsesError(error);

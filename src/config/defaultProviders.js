@@ -1,4 +1,5 @@
 const Provider = require('../models/Provider');
+const { catalogModelIds } = require('./modelPricing');
 
 const defaultProviders = [
   {
@@ -207,6 +208,13 @@ const defaultProviders = [
     models: ['jev-latest', 'jev-preview', 'jev-1.13.0'],
   },
 ];
+
+// Also offer every current model the catalog lists for a provider, so new models
+// arrive with `npm run sync:models` (see scripts/sync-model-catalog.js). The lists
+// above keep older models the catalog no longer has.
+for (const provider of defaultProviders) {
+  provider.models = [...new Set([...provider.models, ...catalogModelIds(provider.name)])];
+}
 
 async function initializeDefaultProviders() {
   console.log('Initializing default providers...');

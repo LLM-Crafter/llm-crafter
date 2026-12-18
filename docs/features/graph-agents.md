@@ -40,6 +40,8 @@ Critic ── approved ──► send draft
      └─ rejected ──► Responder revises once ──► send revision
 ```
 
+Before the graph starts, the turn begins [language detection](#language-detection) and runs [procedure](procedures.md) matching.
+
 Skill selection only runs when the agent has [skills](skills.md). The other steps in brackets only run when [Jev](../guides/jev-setup.md) is configured for the agent. A successful human handoff ends the turn early, at any point in the planner loop.
 
 ---
@@ -121,8 +123,21 @@ It receives:
 - the agent's persona prompt (see [Prompts per role](#prompts-per-role)), plus the request's dynamic context and the language requirement,
 - the conversation history and summary, including tool results from earlier turns,
 - the procedure status block, if a procedure is active,
-- the funnel state, and
+- the funnel state, unless `config.graph_responder_funnel_state` is `false`, and
 - all tool results from this turn, including failures.
+
+### Early responder
+
+After a batch of tools, the planner runs once more, and usually stops without calling any more tools. Normally the responder waits for that round, because the round produces the funnel state.
+
+With `config.graph_responder_funnel_state: false` the funnel state is left out of the responder prompt, so that round can no longer change the prompt. The responder then starts as soon as a tool batch finishes, at the same time as the next planner round:
+
+- **The planner calls no more tools** (the usual case): the reply is kept. The turn saves the time of a whole LLM call.
+- **The planner calls more tools, or requests a handoff:** the reply is discarded, and the thinking log shows a `responder_discarded` step. Providers can't cancel a request, so the discarded reply runs to the end. Its tokens are counted in the turn's `token_usage`.
+
+The kept reply is the same reply the responder would have written after waiting: its prompt is identical. When it streams (critic disabled), its text is held until the planner is done, so a discarded reply never reaches the client. The `writing` status is sent at the same point as before.
+
+This applies to the native planner only. The funnel state still decides whether the critic is skipped on greeting turns.
 
 ---
 
@@ -235,9 +250,12 @@ LLM calls per turn, not counting Jev calls:
 
 Agents with [skills](skills.md) make one more selection call per turn, unless Jev is clear about every skill or a procedure is running.
 
+With the [early responder](#early-responder), the calls are the same, but on tool turns the responder runs at the same time as the planner's last round. Each extra tool batch adds one discarded responder call.
+
 Tips:
 
 - Set `graph_models.planner_model` and `graph_models.critic_model` to a small, fast model. Neither writes text for the user.
+- On OpenAI, `graph_models.<step>_service_tier` runs one step on the Fast or Ultrafast tier, for example only the responder. See [Service tiers](service-tiers-and-pricing.md#per-step-in-graph-agents).
 - All three roles send a prompt cache key, so repeated system prompts are cached where the provider supports it.
 - The Jev gate and pre-check can remove the planner and critic calls on easy turns.
 
@@ -250,12 +268,30 @@ Tips:
 
 ---
 
+## Language detection
+
+The user's language is detected at the start of every turn, unless `config.enforce_language_detection` is `false`. Only the responder, the critic and the Jev critic pre-check use it. So detection runs at the same time as procedure matching, skill selection and the planner, and only the responder waits for it. The `language_detection` step in the thinking log shows whether it ever holds the responder up.
+
+The turn always waits for detection before it ends, so the language is stored with the turn (`conversation.current_turn_language`) even when no reply is written, for example after a handoff. Agents without graph mode (ReAct) need the language for their first call. There, detection runs at the same time as procedure matching only.
+
+---
+
 ## Reading the thinking log
 
-`thinking_process` on the assistant message shows what happened during the turn:
+`thinking_process` on the assistant message shows what happened during the turn. Every step has:
+
+- `started_ms`: milliseconds from the start of the turn to the start of the step,
+- `duration_ms`: how long the step took (0 for steps that only record a decision), and
+- `round`: the planner round, on planner and tool steps.
+
+Steps that ran at the same time overlap: language detection with the planner, a tool with the other tools in its batch, or the [early responder](#early-responder) with the planner's last round. A discarded early reply records how long it ran, even though it was not used.
+
+The saved message keeps `step`, `reasoning`, `round`, `started_ms`, `duration_ms` and `timestamp`. The other fields below (`tools_planned`, `funnel_state`, `approved`, `issues`) are in the API response only.
 
 | Step | Meaning |
 |---|---|
+| `language_detection` | The detected language. Runs alongside the steps below |
+| `procedure_matching` | Procedure matching ran; whether a procedure is active. Only for agents with procedures |
 | `skill_selection` / `skills_suspended` | Which skills were chosen and are active / a running procedure suspended skills |
 | `planner_gate` / `planner_skipped` | Jev gate result, or the planner was skipped (no tools, or Jev said none needed) |
 | `planner` | One planner round, with `tools_planned` and, when it stopped, `funnel_state` |
@@ -267,6 +303,7 @@ Tips:
 | `human_handoff_requested` | Handoff ended the turn |
 | `responder_routing` | Jev chose the responder model |
 | `responder` / `responder_revision` | Draft written / revision written |
+| `responder_discarded` | An early reply was thrown away because the planner asked for more tools or a handoff |
 | `critic_precheck` / `critic` | Jev pre-check result / critic verdict, or why the critic was skipped |
 | `responder_revision_failed` | The revision failed; the draft or already-streamed text was kept |
 | `graph_error` | The turn failed |
@@ -284,5 +321,7 @@ Tips:
 | `src/services/agentGraph/prompts.js` | All role prompts and output schemas |
 | `src/services/agentGraph/shared.js` | Usage totals, model lookup, cancellation, status events |
 | `src/services/openaiService.js` | `generateToolCompletion`: native tool calling for OpenAI (Responses API), other OpenAI-compatible providers (Chat Completions) and Anthropic |
-| `src/services/agentService.js` | `executeChatbotAgentGraph*` wrappers that call into the graph |
+| `src/services/agentService.js` | `runChatbotTurn` (language detection, procedure matching, then the graph or ReAct) and the `executeChatbotAgentGraph*` wrappers |
+| `src/utils/turnClock.js` | The turn clock behind `started_ms` / `duration_ms` |
 | `tests/agentGraph.test.js` | Graph tests using a scripted fake LLM |
+| `tests/turnTiming.test.js` | Language detection alongside the turn, and step timings |

@@ -15,6 +15,12 @@
 // streamCallback nothing is streamed. A draft that still has to pass the
 // critic is buffered; with no critic it streams straight to the client.
 // The result has the same shape as agentService.executeAgentReasoning.
+//
+// Early responder: with config.graph_responder_funnel_state === false the
+// responder prompt no longer depends on the planner's last round. The responder
+// then starts as soon as a tool batch finishes, while the planner decides
+// whether it needs more tools. If it doesn't (the usual case) the early reply
+// is kept; if it does, the reply is discarded and the loop continues.
 
 const OpenAIService = require('../openaiService');
 const procedureService = require('../procedureService');
@@ -22,7 +28,14 @@ const jevService = require('../jevService');
 const prompts = require('./prompts');
 const { planAndAct } = require('./planner');
 const { activateSkills } = require('./skills');
-const { newUsage, accumulateUsage, getGraphModel, createStatusEmitter } = require('./shared');
+const {
+  newUsage,
+  accumulateUsage,
+  getGraphModel,
+  getGraphParameters,
+  createStatusEmitter,
+} = require('./shared');
+const { createTurnClock, createStepLog } = require('../../utils/turnClock');
 
 const EMPTY_REPLY =
   "I apologize, but I wasn't able to complete your request within the allowed processing time. Please try rephrasing your request.";
@@ -37,10 +50,14 @@ const ERROR_REPLY = "I'm sorry, something went wrong while processing your reque
  * @param {Object}   [options.cancellationToken] - { cancelled } set when a newer message arrives
  * @param {Function} [options.streamCallback]    - receives reply text chunks
  * @param {Function} [options.statusCallback]    - receives { stage } progress events
+ * @param {Object}   [options.clock]             - turn clock (utils/turnClock); step timings count from its start
+ * @param {Promise}  [options.languageReady]     - resolves once conversation.current_turn_language is set for
+ *                                                 this turn; never rejects. Only the responder and critic wait for it.
  * @returns {Promise<{content: string, thinking_process: Array, tools_used: Array, token_usage: Object}>}
  */
 async function runAgentGraph(service, agent, conversation, dynamicContext = {}, options = {}) {
   const { cancellationToken = null, streamCallback = null, statusCallback = null } = options;
+  const clock = options.clock || createTurnClock();
 
   const ctx = {
     service,
@@ -49,8 +66,11 @@ async function runAgentGraph(service, agent, conversation, dynamicContext = {}, 
     dynamicContext: dynamicContext || {},
     cancellationToken,
     streaming: !!streamCallback,
-    thinking: [],
+    clock,
+    languageReady: options.languageReady || Promise.resolve(),
+    thinking: createStepLog(clock),
     toolsUsed: [],
+    discardedReplies: [],
     usage: newUsage(),
     emitStatus: createStatusEmitter(statusCallback),
     toolResultForPrompt: (toolName, result) => service.getToolResultForPrompt(toolName, result),
@@ -65,26 +85,55 @@ async function runAgentGraph(service, agent, conversation, dynamicContext = {}, 
     }
   };
 
+  let early = null;
+  let cancelled = false;
+  const discardEarly = reason => {
+    if (early) {
+      early.discard(reason);
+      early = null;
+    }
+  };
+
   try {
     ctx.openai = new OpenAIService(agent.api_key.getDecryptedKey(), agent.api_key.provider.name);
     ctx.context = service.buildAgentContext(agent, conversation);
-    const routingPromise = startResponderRouting(agent, ctx.context);
+    const routingPromise = startResponderRouting(ctx);
+    let modelPromise = null;
+    const getResponderModel = () => (modelPromise ||= resolveResponderModel(ctx, routingPromise));
 
     await activateSkills(ctx);
 
-    const { funnelState, handoff } = await planAndAct(ctx);
+    const hooks = startsResponderEarly(agent)
+      ? {
+        beforeNextRound: () => {
+          early = startEarlyResponder(ctx, getResponderModel);
+        },
+        moreToolsRequested: round => discardEarly(`Planner round ${round} asked for more tools; the early reply was discarded.`),
+      }
+      : {};
+
+    const { funnelState, handoff } = await planAndAct(ctx, hooks);
     if (handoff) {
+      discardEarly('A human handoff was requested; the early reply was discarded.');
       deliver(handoff.content);
       return handoff;
     }
 
-    const responderModel = await resolveResponderModel(ctx, routingPromise);
+    const responderModel = await getResponderModel();
+    await ctx.languageReady;
     const runCritic = shouldRunCritic(ctx, funnelState);
 
     ctx.emitStatus('writing');
-    const draft = await respond(ctx, responderModel, funnelState, {
-      onChunk: !runCritic && ctx.streaming ? deliver : null,
-    });
+    let draft;
+    if (early) {
+      const kept = early;
+      early = null;
+      draft = await kept.keep(ctx.streaming && !runCritic ? deliver : null, funnelState);
+    } else {
+      draft = await respond(ctx, responderModel, funnelState, {
+        onChunk: !runCritic && ctx.streaming ? deliver : null,
+      });
+    }
 
     let finalResponse = draft;
     if (runCritic && draft) {
@@ -110,6 +159,7 @@ async function runAgentGraph(service, agent, conversation, dynamicContext = {}, 
   } catch (error) {
     // A newer message superseded this turn; the caller drops it silently.
     if (error.code === 'EXECUTION_CANCELLED') {
+      cancelled = true;
       throw error;
     }
 
@@ -124,44 +174,145 @@ async function runAgentGraph(service, agent, conversation, dynamicContext = {}, 
       tools_used: ctx.toolsUsed,
       token_usage: ctx.usage,
     };
+  } finally {
+    // A cancelled turn is not saved, so it doesn't wait for its discarded replies.
+    if (!cancelled) {
+      discardEarly('The turn ended before the early reply was used; it was discarded.');
+      await settleDiscardedReplies(ctx);
+    }
   }
 }
 
 // ---- Responder ------------------------------------------------------------------
 
 async function respond(ctx, model, funnelState, { onChunk = null, revision = null } = {}) {
+  const startedMs = ctx.clock.elapsed();
+  const llm = await callResponder(ctx, model, funnelState, ctx.toolsUsed, { onChunk, revision });
+  return recordResponder(ctx, llm, model, funnelState, { revision, startedMs });
+}
+
+/**
+ * Send the responder request. No side effects on ctx: the prompt is built from the
+ * arguments before the request starts, so later changes to ctx can't reach it.
+ */
+function callResponder(ctx, model, funnelState, toolResults, { onChunk = null, revision = null } = {}) {
   const { openai, agent, conversation } = ctx;
+  const promptFunnelState = agent.config?.graph_responder_funnel_state === false ? null : funnelState;
   const systemPrompt = prompts.responderSystemPrompt(agent, ctx.dynamicContext, conversation.current_turn_language);
-  const userPrompt = prompts.responderUserPrompt(ctx.context, ctx.toolsUsed, funnelState, {
+  const userPrompt = prompts.responderUserPrompt(ctx.context, toolResults, promptFunnelState, {
     toolResultForPrompt: ctx.toolResultForPrompt,
     revision,
   });
   const extraOptions = { prompt_cache_key: `agent_graph_responder_${agent._id}` };
+  const parameters = getGraphParameters(agent, 'responder');
 
-  const llm = onChunk
-    ? await openai.generateStreamingCompletion(
-      model, userPrompt, agent.llm_settings.parameters, systemPrompt, onChunk, null, extraOptions
-    )
-    : await openai.generateCompletion(
-      model, userPrompt, agent.llm_settings.parameters, systemPrompt, null, extraOptions
-    );
+  return onChunk
+    ? openai.generateStreamingCompletion(model, userPrompt, parameters, systemPrompt, onChunk, null, extraOptions)
+    : openai.generateCompletion(model, userPrompt, parameters, systemPrompt, null, extraOptions);
+}
+
+function recordResponder(ctx, llm, model, funnelState, { revision = null, early = false, startedMs }) {
   accumulateUsage(ctx.usage, llm.usage);
 
   const content = llm.content || '';
+  const startedEarly = early ? ' Started while the planner was still running.' : '';
   ctx.thinking.push({
     step: revision ? 'responder_revision' : 'responder',
-    reasoning: `${revision ? 'Revised' : 'Generated'} user-facing reply (${content.length} chars, model=${model}) in funnel state "${funnelState}".`,
+    reasoning: `${revision ? 'Revised' : 'Generated'} user-facing reply (${content.length} chars, model=${model}) in funnel state "${funnelState}".${startedEarly}`,
+    ...ctx.clock.since(startedMs),
   });
-  console.log(`[Graph Responder] ${revision ? 'Revised' : 'Generated'} ${content.length} char reply (model=${model}).`);
+  console.log(`[Graph Responder] ${revision ? 'Revised' : 'Generated'} ${content.length} char reply (model=${model})${early ? ' early' : ''}.`);
   return content;
 }
 
+// ---- Early responder ------------------------------------------------------------
+
+/**
+ * Only when the funnel state is left out of the responder prompt: then nothing the
+ * planner's next round returns can change the prompt, except asking for more tools.
+ */
+function startsResponderEarly(agent) {
+  return agent.config?.graph_responder_funnel_state === false;
+}
+
+/**
+ * Start the responder for the tool results collected so far.
+ *
+ * The request uses the same mode as the normal responder would: it streams only
+ * when the critic is disabled, and then its chunks are held until keep(). keep()
+ * passes the deliver function to use, or null when nothing may be sent yet.
+ *
+ * Providers offer no way to cancel a request, so a discarded reply runs to the
+ * end and its tokens are still counted before the turn is saved.
+ */
+function startEarlyResponder(ctx, getResponderModel) {
+  // The inputs are final at this point: the request waits for the language, skills
+  // were selected before the planner, and tool results only change if the planner
+  // asks for more tools, which discards this reply.
+  const toolResults = ctx.toolsUsed.slice();
+  const stream = ctx.streaming && ctx.agent.config?.graph_enable_critic === false;
+  let discarded = false;
+  let startedMs = null;
+  let release = null;
+  const held = [];
+  const onChunk = stream
+    ? chunk => (release ? release(chunk) : held.push(chunk))
+    : null;
+
+  const request = (async () => {
+    const [model] = await Promise.all([getResponderModel(), ctx.languageReady]);
+    if (discarded) {
+      return null;
+    }
+    startedMs = ctx.clock.elapsed();
+    const llm = await callResponder(ctx, model, null, toolResults, { onChunk });
+    return { model, llm };
+  })();
+  // A discarded reply's failure must not surface as an unhandled rejection.
+  request.catch(() => {});
+
+  return {
+    discard(reason) {
+      discarded = true;
+      // A request already sent runs to the end; its duration is set when it does.
+      const entry = { step: 'responder_discarded', reasoning: reason, started_ms: startedMs ?? ctx.clock.elapsed() };
+      ctx.thinking.push(entry);
+      ctx.discardedReplies.push(request.then(result => {
+        if (result) {
+          accumulateUsage(ctx.usage, result.llm.usage);
+          entry.duration_ms = ctx.clock.elapsed() - entry.started_ms;
+        }
+      }, () => {}));
+      console.log(`[Graph Responder] ${reason}`);
+    },
+
+    async keep(deliver, funnelState) {
+      if (deliver && stream) {
+        held.splice(0).forEach(chunk => deliver(chunk));
+        release = deliver;
+      }
+      const { model, llm } = await request;
+      return recordResponder(ctx, llm, model, funnelState, { early: true, startedMs });
+    },
+  };
+}
+
+/** Wait for discarded early replies, so their tokens are in the usage that gets saved. */
+async function settleDiscardedReplies(ctx) {
+  if (ctx.discardedReplies.length > 0) {
+    await Promise.all(ctx.discardedReplies.splice(0));
+  }
+}
+
 /** Kick off Jev responder routing early so it overlaps with the planner. */
-function startResponderRouting(agent, context) {
+function startResponderRouting(ctx) {
+  const { agent, context } = ctx;
   if (!jevService.isEnabled(agent, 'responder_routing')) {
     return null;
   }
-  return jevService.routeResponder(agent, { conversationHistory: context.conversation_history });
+  const startedMs = ctx.clock.elapsed();
+  return jevService.routeResponder(agent, { conversationHistory: context.conversation_history })
+    .then(route => route && { ...route, timing: ctx.clock.since(startedMs) });
 }
 
 async function resolveResponderModel(ctx, routingPromise) {
@@ -178,6 +329,7 @@ async function resolveResponderModel(ctx, routingPromise) {
   ctx.thinking.push({
     step: 'responder_routing',
     reasoning: `Jev routed responder to "${route.tier}" tier (confidence=${route.confidence.toFixed(2)}, ${route.latency_ms}ms) → ${model}.`,
+    ...route.timing,
   });
   return model;
 }
@@ -221,11 +373,12 @@ async function critique(ctx, draft, { onApproved }) {
   });
   // The critic only returns a verdict now, so it needs far fewer tokens than the reply.
   const parameters = {
-    ...agent.llm_settings.parameters,
+    ...getGraphParameters(agent, 'critic'),
     temperature: 0.1,
     max_tokens: openai.isFixedTemperatureModel(model) ? 2000 : 500,
   };
   const extraOptions = { prompt_cache_key: `agent_graph_critic_${agent._id}` };
+  const startedMs = ctx.clock.elapsed();
 
   let flushed = false;
   let llm;
@@ -258,6 +411,7 @@ async function critique(ctx, draft, { onApproved }) {
     reasoning: verdict.reasoning || 'Critic evaluated the draft reply.',
     approved: verdict.approved,
     issues: verdict.issues || [],
+    ...ctx.clock.since(startedMs),
   });
   console.log(`[Graph Critic] approved=${verdict.approved}${verdict.issues?.length ? `, issues=${verdict.issues.length}` : ''}`);
   return verdict;
@@ -270,6 +424,7 @@ async function jevCriticPrecheck(ctx, draft) {
     return false;
   }
 
+  const startedMs = ctx.clock.elapsed();
   const check = await jevService.checkDraftReply(agent, {
     conversationHistory: ctx.context.conversation_history,
     toolResults: ctx.toolsUsed.map(tr => ({
@@ -293,6 +448,7 @@ async function jevCriticPrecheck(ctx, draft) {
     reasoning: check.passed
       ? `Approved by Jev pre-check (${check.summary}; ${check.latency_ms}ms). LLM critic skipped.`
       : `Jev pre-check not confident (${check.summary}; ${check.latency_ms}ms). Running LLM critic.`,
+    ...ctx.clock.since(startedMs),
   });
   console.log(`[Graph Critic] Jev pre-check passed=${check.passed} (${check.summary}, ${check.latency_ms}ms)`);
   return check.passed;

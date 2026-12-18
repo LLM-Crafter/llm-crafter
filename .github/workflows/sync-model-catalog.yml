@@ -1,0 +1,97 @@
+name: Sync model catalog
+
+# Weekly refresh of src/config/modelCatalog.json (model prices, service tiers and
+# model lists) from models.dev. Opens or updates a pull request when anything
+# changed; nothing reaches main without a review.
+#
+# Needs "Allow GitHub Actions to create and approve pull requests" under
+# Settings > Actions > General.
+
+on:
+  schedule:
+    - cron: '0 6 * * 1' # Mondays 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-model-catalog
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      BRANCH: automation/model-catalog
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Sync the catalog
+        run: node scripts/sync-model-catalog.js | tee sync-output.txt
+
+      - name: Check for changes
+        id: diff
+        run: |
+          if git diff --quiet -- src/config/modelCatalog.json; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install dependencies
+        if: steps.diff.outputs.changed == 'true'
+        run: npm ci
+
+      - name: Run the pricing tests
+        id: tests
+        if: steps.diff.outputs.changed == 'true'
+        continue-on-error: true
+        run: npx jest tests/modelPricing.test.js tests/serviceTier.test.js 2>&1 | tee test-output.txt; exit "${PIPESTATUS[0]}"
+
+      - name: Open or update the pull request
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add src/config/modelCatalog.json
+          git commit -m "chore: sync model catalog from models.dev"
+          git push --force origin "$BRANCH"
+
+          {
+            echo "Weekly sync of \`src/config/modelCatalog.json\` from [models.dev](https://models.dev)."
+            echo
+            echo "Check the price changes below before merging: they change the cost recorded for every request to these models. New models are offered to every project once this is deployed."
+            echo
+            echo '```'
+            cat sync-output.txt
+            echo '```'
+            echo
+            if [ "${{ steps.tests.outcome }}" = "success" ]; then
+              echo "Pricing tests pass."
+            else
+              echo "**Pricing tests fail.** Usually models.dev now prices a model in \`MANUAL_PRICING\` (src/config/modelPricing.js): remove that entry. Output:"
+              echo
+              echo '```'
+              tail -n 60 test-output.txt
+              echo '```'
+            fi
+          } > pr-body.md
+
+          if gh pr view "$BRANCH" --json state --jq .state 2>/dev/null | grep -q OPEN; then
+            gh pr edit "$BRANCH" --body-file pr-body.md
+          else
+            gh pr create --head "$BRANCH" --base "${{ github.event.repository.default_branch }}" \
+              --title "Sync model catalog from models.dev" --body-file pr-body.md
+          fi

@@ -46,10 +46,10 @@ function fakeLLM(script) {
     supportsStructuredOutputs: () => true,
     isFixedTemperatureModel: () => false,
     generateToolCompletion: jest.fn(async (...args) => {
-      const next = take('tool', args);
+      const next = await take('tool', args);
       return next instanceof Error ? Promise.reject(next) : toolStep(next.calls || [], next.content);
     }),
-    generateCompletion: jest.fn(async (...args) => ({ content: take('complete', args), usage })),
+    generateCompletion: jest.fn(async (...args) => ({ content: await take('complete', args), usage })),
     generateStreamingCompletion: jest.fn(async (model, prompt, params, system, onChunk, ...rest) => {
       const text = take('stream', [model, prompt, params, system, onChunk, ...rest]);
       // Emit in two pieces like a real stream.
@@ -132,6 +132,9 @@ describe('native planner', () => {
     expect(result.content).toBe('Your order has shipped.');
     expect(result.tools_used).toHaveLength(1);
     expect(result.thinking_process.find(s => s.step === 'planner' && s.round === 2).funnel_state).toBe('support');
+    // By default the responder waits for the planner and sees its funnel state.
+    expect(llm.generateCompletion.mock.calls[0][1]).toContain('## Current Funnel State\nsupport');
+    expect(result.thinking_process.some(s => s.step === 'responder_discarded')).toBe(false);
   });
 
   test('falls back to the JSON planner when native tool calling fails', async () => {
@@ -275,6 +278,234 @@ describe('streaming', () => {
     expect(chunks.join('')).toBe('Direct reply.');
     expect(result.content).toBe('Direct reply.');
     expect(llm.generateCompletion).not.toHaveBeenCalled();
+  });
+});
+
+describe('early responder (graph_responder_funnel_state: false)', () => {
+  const earlyAgent = (config = {}) => makeAgent({ graph_responder_funnel_state: false, ...config });
+  const orderCall = { id: 'c1', name: 'get_order', arguments: '{"path_params":{"order_id":"42"}}' };
+  const searchCall = { id: 'c2', name: 'rag_search', arguments: '{"query":"delivery times"}' };
+  // A planner round that answers only after everything already started has run.
+  const slowRound = step => () => new Promise(resolve => setImmediate(() => resolve(step)));
+
+  test('starts the responder while the next planner round runs, and keeps the reply', async () => {
+    const order = [];
+    const llm = fakeLLM({
+      tool: [
+        { calls: [orderCall] },
+        () => slowRound({ content: 'support' })().then(step => {
+          order.push('planner round 2 done');
+          return step;
+        }),
+      ],
+      complete: [
+        () => {
+          order.push('responder started');
+          return 'Your order has shipped.';
+        },
+        approved,
+      ],
+    });
+
+    const result = await runAgentGraph(service, earlyAgent(), conversation);
+
+    expect(order).toEqual(['responder started', 'planner round 2 done']);
+    expect(result.content).toBe('Your order has shipped.');
+    // One responder call and one critic call: nothing was discarded or repeated.
+    expect(llm.generateCompletion).toHaveBeenCalledTimes(2);
+    expect(llm.generateCompletion.mock.calls[0][1]).not.toContain('Current Funnel State');
+    expect(llm.generateCompletion.mock.calls[0][1]).toContain('shipped');
+    const responder = result.thinking_process.find(s => s.step === 'responder');
+    expect(responder.reasoning).toContain('funnel state "support"');
+    expect(responder.reasoning).toContain('Started while the planner was still running.');
+    expect(result.token_usage.total_tokens).toBe(4 * usage.total_tokens);
+  });
+
+  test('leaves the funnel state out of the prompt even when no tools run', async () => {
+    const llm = fakeLLM({ tool: [{ content: 'informing' }], complete: ['We open at 9.', approved] });
+
+    await runAgentGraph(service, earlyAgent(), conversation);
+
+    expect(llm.generateCompletion.mock.calls[0][1]).not.toContain('Current Funnel State');
+  });
+
+  test('discards the early reply when the planner asks for more tools, and still counts its tokens', async () => {
+    const llm = fakeLLM({
+      tool: [{ calls: [orderCall] }, { calls: [searchCall] }, { content: 'support' }],
+      complete: ['Early reply.', 'Final reply.', approved],
+    });
+
+    const result = await runAgentGraph(service, earlyAgent(), conversation);
+
+    expect(result.content).toBe('Final reply.');
+    // The discarded reply saw one tool result, the kept one both.
+    expect(llm.generateCompletion.mock.calls[0][1]).not.toContain('- rag_search:');
+    expect(llm.generateCompletion.mock.calls[1][1]).toContain('- rag_search:');
+    expect(result.thinking_process.filter(s => s.step === 'responder_discarded')).toHaveLength(1);
+    expect(result.thinking_process.filter(s => s.step === 'responder')).toHaveLength(1);
+    // 3 planner rounds + discarded reply + kept reply + critic.
+    expect(result.token_usage.total_tokens).toBe(6 * usage.total_tokens);
+  });
+
+  test('with the critic off, holds streamed text until the planner is done and never sends a discarded reply', async () => {
+    fakeLLM({
+      tool: [{ calls: [orderCall] }, { calls: [searchCall] }, slowRound({ content: 'support' })],
+      stream: ['Early reply.', 'Final reply.'],
+    });
+    const events = [];
+
+    const result = await runAgentGraph(service, earlyAgent({ graph_enable_critic: false }), conversation, {}, {
+      streamCallback: text => events.push(['text', text]),
+      statusCallback: status => events.push(['status', status.stage]),
+    });
+
+    expect(result.content).toBe('Final reply.');
+    const writingAt = events.findIndex(e => e[0] === 'status' && e[1] === 'writing');
+    const texts = events.filter(e => e[0] === 'text');
+    expect(texts.map(e => e[1]).join('')).toBe('Final reply.');
+    expect(events.findIndex(e => e[0] === 'text')).toBeGreaterThan(writingAt);
+  });
+
+  test('a handoff in a later round discards the early reply', async () => {
+    toolService.executeToolWithConfig.mockImplementation(async name => ({
+      success: true,
+      result: name === 'request_human_handoff' ? { handoff: true } : { status: 'shipped' },
+      execution_time_ms: 3,
+    }));
+    const agent = earlyAgent();
+    agent.tools = [...agent.tools, { name: 'request_human_handoff', description: 'Hand off to a person' }];
+    fakeLLM({
+      tool: [
+        { calls: [orderCall] },
+        { calls: [{ id: 'h1', name: 'request_human_handoff', arguments: '{"reason":"angry","handoff_message":"A colleague will take over."}' }] },
+      ],
+      complete: ['Early reply.'],
+    });
+
+    const result = await runAgentGraph(service, agent, conversation);
+
+    expect(result.content).toBe('A colleague will take over.');
+    expect(result.thinking_process.some(s => s.step === 'responder_discarded')).toBe(true);
+    // 2 planner rounds + the discarded reply.
+    expect(result.token_usage.total_tokens).toBe(3 * usage.total_tokens);
+  });
+
+  test('a failed early reply ends the turn like a failed responder does today', async () => {
+    fakeLLM({
+      tool: [{ calls: [orderCall] }, { content: 'support' }],
+      complete: [() => {
+        throw new Error('provider down');
+      }],
+    });
+
+    const result = await runAgentGraph(service, earlyAgent(), conversation);
+
+    expect(result.content).toMatch(/something went wrong/);
+    expect(result.thinking_process.some(s => s.step === 'graph_error')).toBe(true);
+  });
+
+  test('is not used by the JSON planner', async () => {
+    const llm = fakeLLM({
+      complete: [
+        JSON.stringify({
+          funnel_state: 'support', needs_tools: true, needs_another_round: false, reasoning: 'look up',
+          tools_to_call: [{ tool_name: 'rag_search', tool_parameters: { query: 'hours' } }],
+        }),
+        'We open at 9.',
+        approved,
+      ],
+    });
+
+    const result = await runAgentGraph(service, earlyAgent({ graph_planner_mode: 'json' }), conversation);
+
+    expect(result.content).toBe('We open at 9.');
+    expect(llm.generateCompletion).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('step timings and the turn language', () => {
+  const later = (fn, ms) => new Promise(resolve => setTimeout(() => resolve(fn()), ms));
+
+  test('every step has started_ms and duration_ms on the turn clock', async () => {
+    fakeLLM({
+      tool: [
+        () => later(() => ({ calls: [{ id: 'c1', name: 'rag_search', arguments: '{"query":"hours"}' }] }), 15),
+        () => later(() => ({ content: 'informing' }), 15),
+      ],
+      complete: [() => later(() => 'We open at 9.', 15), approved],
+    });
+    toolService.executeToolWithConfig.mockImplementation(() => later(() => ({ success: true, result: { hours: '9-5' }, execution_time_ms: 15 }), 15));
+
+    const result = await runAgentGraph(service, makeAgent(), { _id: 'c', current_turn_language: null });
+
+    for (const step of result.thinking_process) {
+      expect(step).toEqual(expect.objectContaining({ started_ms: expect.any(Number), duration_ms: expect.any(Number) }));
+    }
+    const [round1, round2] = result.thinking_process.filter(s => s.step === 'planner');
+    const tool = result.thinking_process.find(s => s.step === 'tool_execution');
+    const responder = result.thinking_process.find(s => s.step === 'responder');
+    expect(round1.duration_ms).toBeGreaterThanOrEqual(10);
+    expect(tool.duration_ms).toBeGreaterThanOrEqual(10);
+    // Steps follow each other on one clock.
+    expect(tool.started_ms).toBeGreaterThanOrEqual(round1.started_ms + round1.duration_ms - 1);
+    expect(round2.started_ms).toBeGreaterThanOrEqual(tool.started_ms + tool.duration_ms - 1);
+    expect(responder.started_ms).toBeGreaterThanOrEqual(round2.started_ms + round2.duration_ms - 1);
+    expect(responder.duration_ms).toBeGreaterThanOrEqual(10);
+  });
+
+  test('only the responder waits for the language; the planner runs while it is detected', async () => {
+    const order = [];
+    const conversation = { _id: 'c', current_turn_language: null };
+    const languageReady = later(() => {
+      order.push('language ready');
+      conversation.current_turn_language = 'nl';
+    }, 20);
+    const llm = fakeLLM({
+      tool: [() => {
+        order.push('planner');
+        return { content: 'informing' };
+      }],
+      complete: [() => {
+        order.push('responder');
+        return 'Wij openen om 9 uur.';
+      }, approved],
+    });
+
+    await runAgentGraph(service, makeAgent(), conversation, {}, { languageReady });
+
+    expect(order).toEqual(['planner', 'language ready', 'responder']);
+    expect(llm.generateCompletion.mock.calls[0][3]).toContain('language code "nl"');
+  });
+
+  test('the early responder waits for the language too', async () => {
+    const conversation = { _id: 'c', current_turn_language: null };
+    const languageReady = later(() => {
+      conversation.current_turn_language = 'nl';
+    }, 20);
+    const llm = fakeLLM({
+      tool: [{ calls: [{ id: 'c1', name: 'rag_search', arguments: '{"query":"hours"}' }] }, { content: 'informing' }],
+      complete: ['Wij openen om 9 uur.', approved],
+    });
+
+    await runAgentGraph(service, makeAgent({ graph_responder_funnel_state: false }), conversation, {}, { languageReady });
+
+    expect(llm.generateCompletion.mock.calls[0][3]).toContain('language code "nl"');
+  });
+
+  test('a discarded early reply records how long it ran', async () => {
+    fakeLLM({
+      tool: [
+        { calls: [{ id: 'c1', name: 'rag_search', arguments: '{"query":"a"}' }] },
+        { calls: [{ id: 'c2', name: 'rag_search', arguments: '{"query":"b"}' }] },
+        { content: 'informing' },
+      ],
+      complete: [() => later(() => 'Early.', 20), 'Final.', approved],
+    });
+
+    const result = await runAgentGraph(service, makeAgent({ graph_responder_funnel_state: false }), { _id: 'c' });
+
+    const discarded = result.thinking_process.find(s => s.step === 'responder_discarded');
+    expect(discarded.duration_ms).toBeGreaterThanOrEqual(15);
   });
 });
 

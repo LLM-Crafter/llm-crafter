@@ -4,6 +4,7 @@ const multer = require('multer');
 const router = express.Router({ mergeParams: true });
 const agentController = require('../controllers/agentController');
 const auth = require('../middleware/auth');
+const { SERVICE_TIERS } = require('../config/modelPricing');
 const validate = require('../middleware/validate');
 const orgAuth = require('../middleware/organizationAuth');
 
@@ -14,6 +15,17 @@ const taskUpload = multer({
 });
 
 const REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
+const serviceTierValidation = [
+  'llm_settings.parameters.service_tier',
+  'config.graph_models.planner_service_tier',
+  'config.graph_models.responder_service_tier',
+  'config.graph_models.critic_service_tier',
+].map(field =>
+  body(field)
+    .optional({ nullable: true })
+    .isIn(SERVICE_TIERS)
+    .withMessage(`${field} must be one of: ${SERVICE_TIERS.join(', ')}`)
+);
 
 // Validation middleware
 const createAgentValidation = [
@@ -43,6 +55,7 @@ const createAgentValidation = [
     .optional({ nullable: true })
     .isIn(REASONING_EFFORTS)
     .withMessage(`Reasoning effort must be one of: ${REASONING_EFFORTS.join(', ')}`),
+  ...serviceTierValidation,
   body('tools').optional().isArray().withMessage('Tools must be an array'),
   body('procedures').optional().isArray().withMessage('procedures must be an array'),
   body('skills').optional().isArray().withMessage('skills must be an array'),
@@ -131,6 +144,7 @@ const updateAgentValidation = [
     .optional({ nullable: true })
     .isIn(REASONING_EFFORTS)
     .withMessage(`Reasoning effort must be one of: ${REASONING_EFFORTS.join(', ')}`),
+  ...serviceTierValidation,
   body('tools').optional().isArray().withMessage('Tools must be an array'),
   body('procedures').optional().isArray().withMessage('procedures must be an array'),
   body('skills').optional().isArray().withMessage('skills must be an array'),

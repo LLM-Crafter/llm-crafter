@@ -453,7 +453,7 @@ GET /api/v1/providers/{providerId}/models
 
 ### Refresh Default Providers
 
-Refresh default providers with the latest model configurations (Admin only).
+Refresh default providers with the latest model configurations (Admin only). Each provider's list combines the hand-written models in `src/config/defaultProviders.js` with the current models in the [model catalog](../features/service-tiers-and-pricing.md#model-catalog).
 
 ```http
 POST /api/v1/providers/refresh

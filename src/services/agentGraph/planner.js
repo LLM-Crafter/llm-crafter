@@ -18,6 +18,7 @@ const {
   MAX_PLANNER_ROUNDS,
   accumulateUsage,
   getGraphModel,
+  getGraphParameters,
   throwIfCancelled,
   toolStatus,
 } = require('./shared');
@@ -29,15 +30,19 @@ const DEFAULT_HANDOFF_MESSAGE =
  * Run the planner and execute the tools it asks for. Tool entries are pushed
  * onto ctx.toolsUsed.
  *
+ * @param {Object} [hooks] - native planner only
+ * @param {Function} [hooks.beforeNextRound]    - a tool batch finished and another planner round follows
+ * @param {Function} [hooks.moreToolsRequested] - (round) a planner round asked for tools, before they run
  * @returns {Promise<{ funnelState: string, handoff: Object|null }>} handoff is a
  *   complete graph result when a human handoff was requested.
  */
-async function planAndAct(ctx) {
+async function planAndAct(ctx, hooks = {}) {
   const { agent } = ctx;
 
   // An active skill can call for a lookup the gate can't see, so it never skips the planner.
   const hasActiveSkills = ctx.activeSkills?.length > 0;
   if (jevService.isEnabled(agent, 'planner_gate') && agent.tools.length > 0 && !hasActiveSkills) {
+    const gateStartedMs = ctx.clock.elapsed();
     const gate = await jevService.assessToolNeed(agent, {
       conversationHistory: ctx.context.conversation_history,
       tools: agent.tools,
@@ -50,6 +55,7 @@ async function planAndAct(ctx) {
         reasoning: gate.skip
           ? `Jev: no tools needed (p=${gate.probability.toFixed(2)}, ${gate.latency_ms}ms, funnel_state=${gate.funnel_state}). Planner skipped.`
           : `Jev: tools may be needed (p_no_tools=${gate.probability.toFixed(2)}, ${gate.latency_ms}ms). Running planner.`,
+        ...ctx.clock.since(gateStartedMs),
       });
       if (gate.skip) {
         return { funnelState: gate.funnel_state, handoff: null };
@@ -65,7 +71,7 @@ async function planAndAct(ctx) {
   }
 
   try {
-    return await runNativePlanner(ctx, budget);
+    return await runNativePlanner(ctx, budget, hooks);
   } catch (error) {
     if (!error.nativePlannerUnavailable) {
       throw error;
@@ -79,7 +85,7 @@ async function planAndAct(ctx) {
   }
 }
 
-async function runNativePlanner(ctx, budget) {
+async function runNativePlanner(ctx, budget, hooks = {}) {
   const { openai, agent } = ctx;
   const catalog = buildToolCatalog(agent);
 
@@ -92,7 +98,7 @@ async function runNativePlanner(ctx, budget) {
   const systemPrompt = prompts.nativePlannerSystemPrompt(agent);
   const userPrompt = prompts.nativePlannerUserPrompt(ctx.context, ctx.dynamicContext, budget.total);
   const parameters = {
-    ...agent.llm_settings.parameters,
+    ...getGraphParameters(agent, 'planner'),
     temperature: 0.2,
     // Reasoning-style models spend hidden reasoning tokens from the same budget.
     max_tokens: openai.isFixedTemperatureModel(model) ? 2000 : 1000,
@@ -104,6 +110,7 @@ async function runNativePlanner(ctx, budget) {
   for (let round = 1; round <= MAX_PLANNER_ROUNDS; round++) {
     throwIfCancelled(ctx.cancellationToken);
 
+    const roundStartedMs = ctx.clock.elapsed();
     let step;
     try {
       step = await openai.generateToolCompletion(
@@ -125,11 +132,13 @@ async function runNativePlanner(ctx, budget) {
         step: 'planner_error',
         round,
         reasoning: `Planner call failed (${error.message}). Continuing with the tool results collected so far.`,
+        ...ctx.clock.since(roundStartedMs),
       });
       return { funnelState: 'general', handoff: null };
     }
 
     accumulateUsage(ctx.usage, step.usage);
+    const roundTiming = ctx.clock.since(roundStartedMs);
 
     if (step.tool_calls.length === 0) {
       const funnelState = prompts.parseFunnelState(step.content);
@@ -139,10 +148,13 @@ async function runNativePlanner(ctx, budget) {
         reasoning: round === 1 ? 'No tools needed.' : 'No more tools needed.',
         funnel_state: funnelState,
         tools_planned: [],
+        ...roundTiming,
       });
       console.log(`[Graph Planner] Round ${round}: done, funnel_state=${funnelState}, remaining_budget=${budget.remaining}`);
       return { funnelState, handoff: null };
     }
+
+    hooks.moreToolsRequested?.(round);
 
     const invocations = step.tool_calls.map(call => ({ id: call.id, label: call.name, ...catalog.resolve(call) }));
     ctx.thinking.push({
@@ -150,6 +162,7 @@ async function runNativePlanner(ctx, budget) {
       round,
       reasoning: step.content || `Planner round ${round}.`,
       tools_planned: invocations.map(inv => inv.tool_name || inv.label),
+      ...roundTiming,
     });
     console.log(
       `[Graph Planner] Round ${round}: tools=${invocations.map(inv => inv.label).join(', ')}, remaining_budget=${budget.remaining}`
@@ -173,6 +186,10 @@ async function runNativePlanner(ctx, budget) {
       });
       return { funnelState: 'general', handoff: null };
     }
+
+    if (round < MAX_PLANNER_ROUNDS) {
+      hooks.beforeNextRound?.();
+    }
   }
 
   ctx.thinking.push({
@@ -190,7 +207,7 @@ async function runJsonPlanner(ctx, budget) {
     ? prompts.jsonPlannerSystemPrompt(agent)
     : prompts.withJsonOutputInstructions(prompts.jsonPlannerSystemPrompt(agent), prompts.jsonPlannerSchema());
   const parameters = {
-    ...agent.llm_settings.parameters,
+    ...getGraphParameters(agent, 'planner'),
     temperature: 0.2,
     max_tokens: openai.isFixedTemperatureModel(model) ? 2000 : 600,
   };
@@ -210,6 +227,7 @@ async function runJsonPlanner(ctx, budget) {
       toolResultForPrompt: ctx.toolResultForPrompt,
     });
 
+    const roundStartedMs = ctx.clock.elapsed();
     const llm = await openai.generateCompletion(
       model,
       userPrompt,
@@ -242,6 +260,7 @@ async function runJsonPlanner(ctx, budget) {
       funnel_state: plan.funnel_state,
       tools_planned: planned.map(t => t.tool_name),
       needs_another_round: !!plan.needs_another_round,
+      ...ctx.clock.since(roundStartedMs),
     });
     console.log(
       `[Graph Planner] Round ${round}: funnel_state=${plan.funnel_state}, tools=${planned.length}, ` +
@@ -331,25 +350,27 @@ async function executeBatch(ctx, invocations, round, budget) {
     runnable.push({ inv, index });
   });
 
-  for (const { inv } of runnable) {
+  const steps = runnable.map(({ inv }) => {
     ctx.emitStatus(toolStatus(inv.tool_name));
-    thinking.push({
+    const step = {
       step: 'tool_execution',
       round,
       tool_name: inv.tool_name,
       reasoning: inv.reason || `Executing planned tool: ${inv.tool_name}`,
-    });
-  }
+    };
+    thinking.push(step);
+    return step;
+  });
 
-  const results = await Promise.all(runnable.map(async ({ inv, index }) => ({
-    inv,
-    index,
-    toolResult: await toolService.executeToolWithConfig(
+  const results = await Promise.all(runnable.map(async ({ inv, index }, i) => {
+    const toolResult = await toolService.executeToolWithConfig(
       inv.tool_name,
       inv.tool_parameters,
       ctx.service.getAgentToolConfig(agent, inv.tool_name, conversation._id)
-    ),
-  })));
+    );
+    steps[i].duration_ms = ctx.clock.elapsed() - steps[i].started_ms;
+    return { inv, index, toolResult };
+  }));
 
   let handoff = null;
   for (const { inv, index, toolResult } of results) {

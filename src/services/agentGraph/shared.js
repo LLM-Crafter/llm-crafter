@@ -39,6 +39,20 @@ function getGraphModel(agent, role) {
   return agent.config?.graph_models?.[`${role}_model`] || agent.llm_settings.model;
 }
 
+/**
+ * LLM parameters for a graph step: the agent's own, with the step's service
+ * tier override (graph_models.<role>_service_tier) when one is set.
+ * @param {'planner'|'responder'|'critic'} role
+ */
+function getGraphParameters(agent, role) {
+  const parameters = { ...agent.llm_settings.parameters };
+  const serviceTier = agent.config?.graph_models?.[`${role}_service_tier`];
+  if (serviceTier) {
+    parameters.service_tier = serviceTier;
+  }
+  return parameters;
+}
+
 function throwIfCancelled(cancellationToken) {
   if (cancellationToken?.cancelled) {
     const err = new Error('Execution cancelled — newer message received');
@@ -72,6 +86,7 @@ module.exports = {
   newUsage,
   accumulateUsage,
   getGraphModel,
+  getGraphParameters,
   throwIfCancelled,
   createStatusEmitter,
   toolStatus,

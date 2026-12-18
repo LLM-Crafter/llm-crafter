@@ -230,6 +230,7 @@ async function selectSkills(ctx, skills, settings) {
 async function activateSkills(ctx) {
   const { agent, conversation } = ctx;
   ctx.activeSkills = [];
+  const startedMs = ctx.clock.elapsed();
 
   try {
     const skills = (agent.skills || []).filter(skill => skill.enabled !== false);
@@ -259,12 +260,16 @@ async function activateSkills(ctx) {
     ctx.context.skills_directive = prompts.formatSkillsDirective(ctx.activeSkills);
 
     const names = ctx.activeSkills.map(skill => skill.name).join(', ') || 'none';
-    ctx.thinking.push({ step: 'skill_selection', reasoning: `${reasoning} Active skills: ${names}.` });
+    ctx.thinking.push({ step: 'skill_selection', reasoning: `${reasoning} Active skills: ${names}.`, ...ctx.clock.since(startedMs) });
     console.log(`[Graph Skills] Active: ${names}`);
   } catch (error) {
     console.warn(`[Graph Skills] Skill selection failed: ${error.message}`);
     ctx.activeSkills = [];
-    ctx.thinking.push({ step: 'skill_selection', reasoning: `Skill selection failed (${error.message}). Continuing without skills.` });
+    ctx.thinking.push({
+      step: 'skill_selection',
+      reasoning: `Skill selection failed (${error.message}). Continuing without skills.`,
+      ...ctx.clock.since(startedMs),
+    });
   }
 }
 

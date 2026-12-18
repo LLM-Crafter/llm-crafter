@@ -14,6 +14,7 @@ const { runAgentGraph } = require('./agentGraph');
 const { createStatusEmitter, toolStatus } = require('./agentGraph/shared');
 const { formatHistoryLines } = require('../utils/operatorGuidance');
 const { attachToolContext, toolResultForPrompt } = require('../utils/toolContext');
+const { createTurnClock } = require('../utils/turnClock');
 
 class AgentService {
   /**
@@ -240,37 +241,11 @@ class AgentService {
     });
     hookService.scheduleInactivityHooks(agent, conversation);
 
-    // Detect language of the user message (runs unless explicitly disabled)
-    let detectedLanguage = null;
-    if (agent.config.enforce_language_detection !== false) {
-      const decryptedKey = agent.api_key.getDecryptedKey();
-      const detection = await languageDetectionService.detectLanguage(
-        userMessage,
-        decryptedKey,
-        agent.api_key.provider.name,
-        conversation.getDecryptedMessages(),
-        conversation.current_turn_language || null,
-        dynamicContext,
-        agent
-      );
-      detectedLanguage = detection.language;
-      conversation.current_turn_language = detectedLanguage;
-      // Fold the background detection call's cost into the conversation, same as title/suggestion calls
-      if (detection.usage?.cost) {
-        conversation.metadata.total_cost = (conversation.metadata.total_cost || 0) + detection.usage.cost;
-        conversation.metadata.total_tokens_used = (conversation.metadata.total_tokens_used || 0) + (detection.usage.total_tokens || 0);
-      }
-      await conversation.save();
-    }
-
-    // Match/advance configured procedures for this turn (no-op when the agent has none)
-    await procedureService.processTurn(agent, conversation, userMessage, dynamicContext);
-
-    // Execute agent reasoning — route through small agent graph if enabled
-    const useGraph = agent.config?.enable_small_agent_graph === true;
-    const response = useGraph
-      ? await this.executeChatbotAgentGraph(agent, conversation, dynamicContext, cancellationToken)
-      : await this.executeAgentReasoning(agent, conversation, dynamicContext, cancellationToken);
+    // Language detection, procedure matching, then reasoning — through the small agent graph if enabled
+    const response = await this.runChatbotTurn(agent, conversation, userMessage, dynamicContext, {
+      graph: turn => this.executeChatbotAgentGraph(agent, conversation, dynamicContext, cancellationToken, turn),
+      react: () => this.executeAgentReasoning(agent, conversation, dynamicContext, cancellationToken),
+    });
 
     // Add assistant response to conversation (skip if handoff occurred - message already added by tool)
     let assistantMessageId = null;
@@ -514,37 +489,13 @@ class AgentService {
     });
     hookService.scheduleInactivityHooks(agent, conversation);
 
-    // Detect language of the user message (runs unless explicitly disabled)
-    let detectedLanguage = null;
-    if (agent.config.enforce_language_detection !== false) {
-      const decryptedKey = agent.api_key.getDecryptedKey();
-      const detection = await languageDetectionService.detectLanguage(
-        userMessage,
-        decryptedKey,
-        agent.api_key.provider.name,
-        conversation.getDecryptedMessages(),
-        conversation.current_turn_language || null,
-        dynamicContext,
-        agent
-      );
-      detectedLanguage = detection.language;
-      conversation.current_turn_language = detectedLanguage;
-      // Fold the background detection call's cost into the conversation, same as title/suggestion calls
-      if (detection.usage?.cost) {
-        conversation.metadata.total_cost = (conversation.metadata.total_cost || 0) + detection.usage.cost;
-        conversation.metadata.total_tokens_used = (conversation.metadata.total_tokens_used || 0) + (detection.usage.total_tokens || 0);
-      }
-      await conversation.save();
-    }
-
-    // Match/advance configured procedures for this turn (no-op when the agent has none)
-    await procedureService.processTurn(agent, conversation, userMessage, dynamicContext);
-
-    // Execute agent reasoning with streaming — route through small agent graph if enabled
-    const useGraph = agent.config?.enable_small_agent_graph === true;
-    const response = useGraph
-      ? await this.executeChatbotAgentGraphStream(agent, conversation, dynamicContext, streamCallback, cancellationToken, statusCallback)
-      : await this.executeAgentReasoningStream(agent, conversation, dynamicContext, streamCallback, cancellationToken);
+    // Language detection, procedure matching, then reasoning with streaming — through the small agent graph if enabled
+    const response = await this.runChatbotTurn(agent, conversation, userMessage, dynamicContext, {
+      graph: turn => this.executeChatbotAgentGraphStream(
+        agent, conversation, dynamicContext, streamCallback, cancellationToken, statusCallback, turn
+      ),
+      react: () => this.executeAgentReasoningStream(agent, conversation, dynamicContext, streamCallback, cancellationToken),
+    });
 
     // Add assistant response to conversation (skip if handoff occurred - message already added by tool)
     let assistantMessageId = null;
@@ -3271,6 +3222,108 @@ Your response:`;
     return enhancedPrompt;
   }
 
+  /**
+   * The reasoning part of a chatbot turn: language detection, procedure matching,
+   * then the graph or the ReAct loop.
+   *
+   * Language detection runs alongside procedure matching, and on graph agents
+   * alongside the graph too: only the graph's responder and critic read the
+   * language, and they wait for it. The ReAct loop needs it from its first call,
+   * so it waits before starting. Either way the turn waits for detection before it
+   * returns, so the language is stored before anything reads it from the database.
+   *
+   * The two steps before reasoning are added to the start of thinking_process,
+   * timed on the same clock as the graph's steps.
+   *
+   * @param {{ graph: Function, react: Function }} run - graph receives { clock, languageReady }
+   */
+  async runChatbotTurn(agent, conversation, userMessage, dynamicContext, run) {
+    const clock = createTurnClock();
+    const language = this.startLanguageDetection(agent, conversation, userMessage, dynamicContext, clock);
+
+    // Match/advance configured procedures for this turn (no-op when the agent has none)
+    const proceduresStartedMs = clock.elapsed();
+    await procedureService.processTurn(agent, conversation, userMessage, dynamicContext);
+    const procedureStep = agent.procedures?.length > 0
+      ? {
+        step: 'procedure_matching',
+        reasoning: conversation.procedure_state?.status === 'active'
+          ? `Procedure "${conversation.procedure_state.procedure_snapshot?.name || conversation.procedure_state.procedure_id}" is active.`
+          : 'No procedure is active.',
+        ...clock.since(proceduresStartedMs),
+      }
+      : null;
+
+    let response;
+    try {
+      if (agent.config?.enable_small_agent_graph === true) {
+        response = await run.graph({ clock, languageReady: language.ready });
+      } else {
+        await language.ready;
+        response = await run.react();
+      }
+    } finally {
+      await language.ready;
+    }
+
+    const steps = [language.step, procedureStep].filter(Boolean);
+    if (steps.length > 0) {
+      response.thinking_process = [...steps, ...(response.thinking_process || [])];
+    }
+    return response;
+  }
+
+  /**
+   * Detect the language of the user message without holding up the turn.
+   * Returns { ready, step }: ready resolves once conversation.current_turn_language
+   * is set (it never rejects); step is the timed thinking entry, set by then.
+   *
+   * The result is written with updateOne, not save(): procedure matching may be
+   * saving this document at the same time. It is mirrored in memory too, like the
+   * title generator does, so a later save() of the document keeps it.
+   */
+  startLanguageDetection(agent, conversation, userMessage, dynamicContext, clock) {
+    const language = { ready: Promise.resolve(), step: null };
+    if (agent.config.enforce_language_detection === false) {
+      return language;
+    }
+
+    const startedMs = clock.elapsed();
+    const messages = conversation.getDecryptedMessages();
+    const previousLanguage = conversation.current_turn_language || null;
+    language.ready = (async () => {
+      try {
+        const detection = await languageDetectionService.detectLanguage(
+          userMessage,
+          agent.api_key.getDecryptedKey(),
+          agent.api_key.provider.name,
+          messages,
+          previousLanguage,
+          dynamicContext,
+          agent
+        );
+        conversation.current_turn_language = detection.language;
+        const update = { $set: { current_turn_language: detection.language } };
+        // Fold the detection call's cost into the conversation, same as title/suggestion calls
+        if (detection.usage?.cost) {
+          const tokens = detection.usage.total_tokens || 0;
+          update.$inc = { 'metadata.total_cost': detection.usage.cost, 'metadata.total_tokens_used': tokens };
+          conversation.metadata.total_cost = (conversation.metadata.total_cost || 0) + detection.usage.cost;
+          conversation.metadata.total_tokens_used = (conversation.metadata.total_tokens_used || 0) + tokens;
+        }
+        language.step = {
+          step: 'language_detection',
+          reasoning: `Detected language "${detection.language}" (${detection.confidence} confidence).`,
+          ...clock.since(startedMs),
+        };
+        await Conversation.updateOne({ _id: conversation._id }, update);
+      } catch (error) {
+        console.error('[LanguageDetection] Failed to detect or store the turn language:', error.message);
+      }
+    })();
+    return language;
+  }
+
   // ---------------------------------------------------------------------------
   // Small Agent Graph — multi-role orchestrator for chatbot agents.
   // Implementation lives in ./agentGraph; these wrappers keep the call sites
@@ -3278,8 +3331,8 @@ Your response:`;
   // unchanged.
   // ---------------------------------------------------------------------------
 
-  async executeChatbotAgentGraph(agent, conversation, dynamicContext = {}, cancellationToken = null) {
-    return runAgentGraph(this, agent, conversation, dynamicContext, { cancellationToken });
+  async executeChatbotAgentGraph(agent, conversation, dynamicContext = {}, cancellationToken = null, turn = {}) {
+    return runAgentGraph(this, agent, conversation, dynamicContext, { cancellationToken, ...turn });
   }
 
   async executeChatbotAgentGraphStream(
@@ -3288,12 +3341,14 @@ Your response:`;
     dynamicContext = {},
     streamCallback = null,
     cancellationToken = null,
-    statusCallback = null
+    statusCallback = null,
+    turn = {}
   ) {
     return runAgentGraph(this, agent, conversation, dynamicContext, {
       cancellationToken,
       streamCallback,
       statusCallback,
+      ...turn,
     });
   }
 }

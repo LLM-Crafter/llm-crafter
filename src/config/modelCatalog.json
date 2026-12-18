@@ -1,0 +1,1718 @@
+{
+  "source": "https://models.dev/api.json",
+  "providers": {
+    "openai": {
+      "gpt-4.1": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 2,
+          "output": 8,
+          "cache_read": 0.5
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 3.5,
+              "output": 14,
+              "cache_read": 0.875
+            }
+          }
+        }
+      },
+      "gpt-4.1-mini": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 0.4,
+          "output": 1.6,
+          "cache_read": 0.1
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 0.7,
+              "output": 2.8,
+              "cache_read": 0.175
+            }
+          }
+        }
+      },
+      "gpt-4o": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 2.5,
+          "output": 10,
+          "cache_read": 1.25
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 4.25,
+              "output": 17,
+              "cache_read": 2.125
+            }
+          }
+        }
+      },
+      "gpt-4o-2024-08-06": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 2.5,
+          "output": 10,
+          "cache_read": 1.25
+        }
+      },
+      "gpt-4o-2024-11-20": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 2.5,
+          "output": 10,
+          "cache_read": 1.25
+        }
+      },
+      "gpt-4o-mini": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 0.15,
+          "output": 0.6,
+          "cache_read": 0.075
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 0.25,
+              "output": 1,
+              "cache_read": 0.125
+            }
+          }
+        }
+      },
+      "gpt-5.1": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 1.25,
+          "output": 10,
+          "cache_read": 0.125
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 2.5,
+              "output": 20,
+              "cache_read": 0.25
+            }
+          },
+          "flex": {
+            "request": {
+              "service_tier": "flex"
+            },
+            "cost": {
+              "input": 0.625,
+              "output": 5,
+              "cache_read": 0.0625
+            }
+          }
+        }
+      },
+      "gpt-5.2": {
+        "kind": "chat",
+        "cost": {
+          "input": 1.75,
+          "output": 14,
+          "cache_read": 0.175
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 3.5,
+              "output": 28,
+              "cache_read": 0.35
+            }
+          },
+          "flex": {
+            "request": {
+              "service_tier": "flex"
+            },
+            "cost": {
+              "input": 0.875,
+              "output": 7,
+              "cache_read": 0.0875
+            }
+          }
+        }
+      },
+      "gpt-5.2-pro": {
+        "kind": "chat",
+        "cost": {
+          "input": 21,
+          "output": 168
+        }
+      },
+      "gpt-5.3-codex": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 1.75,
+          "output": 14,
+          "cache_read": 0.175
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 3.5,
+              "output": 28,
+              "cache_read": 0.35
+            }
+          }
+        }
+      },
+      "gpt-5.4": {
+        "kind": "chat",
+        "cost": {
+          "input": 2.5,
+          "output": 15,
+          "cache_read": 0.25
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 5,
+          "output": 22.5,
+          "cache_read": 0.5
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 5,
+              "output": 30,
+              "cache_read": 0.5
+            }
+          },
+          "flex": {
+            "request": {
+              "service_tier": "flex"
+            },
+            "cost": {
+              "input": 1.25,
+              "output": 7.5,
+              "cache_read": 0.125
+            }
+          }
+        }
+      },
+      "gpt-5.4-mini": {
+        "kind": "chat",
+        "cost": {
+          "input": 0.75,
+          "output": 4.5,
+          "cache_read": 0.075
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 1.5,
+              "output": 9,
+              "cache_read": 0.15
+            }
+          },
+          "flex": {
+            "request": {
+              "service_tier": "flex"
+            },
+            "cost": {
+              "input": 0.375,
+              "output": 2.25,
+              "cache_read": 0.0375
+            }
+          }
+        }
+      },
+      "gpt-5.4-nano": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 0.2,
+          "output": 1.25,
+          "cache_read": 0.02
+        },
+        "modes": {
+          "flex": {
+            "request": {
+              "service_tier": "flex"
+            },
+            "cost": {
+              "input": 0.1,
+              "output": 0.625,
+              "cache_read": 0.01
+            }
+          }
+        }
+      },
+      "gpt-5.4-pro": {
+        "kind": "chat",
+        "cost": {
+          "input": 30,
+          "output": 180
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 60,
+          "output": 270
+        }
+      },
+      "gpt-5.5": {
+        "kind": "chat",
+        "cost": {
+          "input": 5,
+          "output": 30,
+          "cache_read": 0.5
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 10,
+          "output": 45,
+          "cache_read": 1
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 12.5,
+              "output": 75,
+              "cache_read": 1.25
+            }
+          },
+          "flex": {
+            "request": {
+              "service_tier": "flex"
+            },
+            "cost": {
+              "input": 2.5,
+              "output": 15,
+              "cache_read": 0.25
+            }
+          }
+        }
+      },
+      "gpt-5.5-pro": {
+        "kind": "chat",
+        "cost": {
+          "input": 30,
+          "output": 180
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 60,
+          "output": 270
+        }
+      },
+      "gpt-5.6": {
+        "kind": "chat",
+        "cost": {
+          "input": 5,
+          "output": 30,
+          "cache_read": 0.5,
+          "cache_write": 6.25
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 10,
+          "output": 45,
+          "cache_read": 1,
+          "cache_write": 12.5
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 10,
+              "output": 60,
+              "cache_read": 1,
+              "cache_write": 12.5
+            }
+          }
+        }
+      },
+      "gpt-5.6-luna": {
+        "kind": "chat",
+        "cost": {
+          "input": 0.2,
+          "output": 1.2,
+          "cache_read": 0.02,
+          "cache_write": 0.25
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 0.4,
+          "output": 1.8,
+          "cache_read": 0.04,
+          "cache_write": 0.5
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 0.4,
+              "output": 2.4,
+              "cache_read": 0.04,
+              "cache_write": 0.5
+            }
+          },
+          "flex": {
+            "request": {
+              "service_tier": "flex"
+            },
+            "cost": {
+              "input": 0.1,
+              "output": 0.6,
+              "cache_read": 0.01,
+              "cache_write": 0.125
+            }
+          }
+        }
+      },
+      "gpt-5.6-sol": {
+        "kind": "chat",
+        "cost": {
+          "input": 5,
+          "output": 30,
+          "cache_read": 0.5,
+          "cache_write": 6.25
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 10,
+          "output": 45,
+          "cache_read": 1,
+          "cache_write": 12.5
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 10,
+              "output": 60,
+              "cache_read": 1,
+              "cache_write": 12.5
+            }
+          },
+          "flex": {
+            "request": {
+              "service_tier": "flex"
+            },
+            "cost": {
+              "input": 2.5,
+              "output": 15,
+              "cache_read": 0.25,
+              "cache_write": 3.125
+            }
+          }
+        }
+      },
+      "gpt-5.6-terra": {
+        "kind": "chat",
+        "cost": {
+          "input": 2,
+          "output": 12,
+          "cache_read": 0.2,
+          "cache_write": 2.5
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 4,
+          "output": 18,
+          "cache_read": 0.4,
+          "cache_write": 5
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 4,
+              "output": 24,
+              "cache_read": 0.4,
+              "cache_write": 5
+            }
+          },
+          "flex": {
+            "request": {
+              "service_tier": "flex"
+            },
+            "cost": {
+              "input": 1,
+              "output": 6,
+              "cache_read": 0.1,
+              "cache_write": 1.25
+            }
+          }
+        }
+      },
+      "gpt-6-astra": {
+        "kind": "chat",
+        "cost": {
+          "input": 10,
+          "output": 50,
+          "cache_read": 1,
+          "cache_write": 12.5
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 20,
+          "output": 75,
+          "cache_read": 2,
+          "cache_write": 25
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 20,
+              "output": 100,
+              "cache_read": 2,
+              "cache_write": 25
+            }
+          },
+          "ultrafast": {
+            "request": {
+              "service_tier": "ultrafast"
+            },
+            "cost": {
+              "input": 60,
+              "output": 300,
+              "cache_read": 6,
+              "cache_write": 75
+            }
+          },
+          "flex": {
+            "request": {
+              "service_tier": "flex"
+            },
+            "cost": {
+              "input": 5,
+              "output": 25,
+              "cache_read": 0.5,
+              "cache_write": 6.25
+            }
+          }
+        }
+      },
+      "gpt-6-astra-healthcare": {
+        "kind": "chat",
+        "cost": {
+          "input": 10,
+          "output": 50,
+          "cache_read": 1
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 20,
+          "output": 75,
+          "cache_read": 2
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 20,
+              "output": 100,
+              "cache_read": 2
+            }
+          }
+        }
+      },
+      "gpt-6-luna": {
+        "kind": "chat",
+        "cost": {
+          "input": 0.1,
+          "output": 0.5,
+          "cache_read": 0.01,
+          "cache_write": 0.125
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 0.2,
+          "output": 0.75,
+          "cache_read": 0.02,
+          "cache_write": 0.25
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 0.2,
+              "output": 1,
+              "cache_read": 0.02,
+              "cache_write": 0.25
+            }
+          },
+          "flex": {
+            "request": {
+              "service_tier": "flex"
+            },
+            "cost": {
+              "input": 0.05,
+              "output": 0.25,
+              "cache_read": 0.005,
+              "cache_write": 0.0625
+            }
+          }
+        }
+      },
+      "gpt-6-luna-healthcare": {
+        "kind": "chat",
+        "cost": {
+          "input": 0.1,
+          "output": 0.5,
+          "cache_read": 0.01,
+          "cache_write": 0.125
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 0.2,
+          "output": 0.75,
+          "cache_read": 0.02,
+          "cache_write": 0.25
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 0.2,
+              "output": 1,
+              "cache_read": 0.02,
+              "cache_write": 0.25
+            }
+          }
+        }
+      },
+      "gpt-6-sol": {
+        "kind": "chat",
+        "cost": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.2,
+          "cache_write": 2.5
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 4,
+          "output": 15,
+          "cache_read": 0.4,
+          "cache_write": 5
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 4,
+              "output": 20,
+              "cache_read": 0.4,
+              "cache_write": 5
+            }
+          },
+          "flex": {
+            "request": {
+              "service_tier": "flex"
+            },
+            "cost": {
+              "input": 1,
+              "output": 5,
+              "cache_read": 0.1,
+              "cache_write": 1.25
+            }
+          }
+        }
+      },
+      "gpt-6.1-sol": {
+        "kind": "chat",
+        "cost": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.1,
+          "cache_write": 2.5
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 4,
+          "output": 15,
+          "cache_read": 0.2,
+          "cache_write": 5
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 4,
+              "output": 20,
+              "cache_read": 0.2,
+              "cache_write": 5
+            }
+          },
+          "ultrafast": {
+            "request": {
+              "service_tier": "ultrafast"
+            },
+            "cost": {
+              "input": 12,
+              "output": 60,
+              "cache_read": 0.6,
+              "cache_write": 15
+            }
+          },
+          "flex": {
+            "request": {
+              "service_tier": "flex"
+            },
+            "cost": {
+              "input": 1,
+              "output": 5,
+              "cache_read": 0.05,
+              "cache_write": 1.25
+            }
+          }
+        }
+      },
+      "gpt-6.1-sol-healthcare": {
+        "kind": "chat",
+        "cost": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.1
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 4,
+          "output": 15,
+          "cache_read": 0.2
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 4,
+              "output": 20,
+              "cache_read": 0.2
+            }
+          }
+        }
+      },
+      "gpt-6.1-terra": {
+        "kind": "chat",
+        "cost": {
+          "input": 1,
+          "output": 5,
+          "cache_read": 0.05,
+          "cache_write": 1.25
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 2,
+          "output": 7.5,
+          "cache_read": 0.1,
+          "cache_write": 2.5
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 2,
+              "output": 10,
+              "cache_read": 0.1,
+              "cache_write": 2.5
+            }
+          },
+          "flex": {
+            "request": {
+              "service_tier": "flex"
+            },
+            "cost": {
+              "input": 0.5,
+              "output": 2.5,
+              "cache_read": 0.025,
+              "cache_write": 0.625
+            }
+          }
+        }
+      },
+      "gpt-6.1-terra-healthcare": {
+        "kind": "chat",
+        "cost": {
+          "input": 1,
+          "output": 5,
+          "cache_read": 0.05,
+          "cache_write": 1.25
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 2,
+          "output": 7.5,
+          "cache_read": 0.1,
+          "cache_write": 2.5
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 2,
+              "output": 10,
+              "cache_read": 0.1,
+              "cache_write": 2.5
+            }
+          }
+        }
+      },
+      "gpt-6.2-astra": {
+        "kind": "chat",
+        "cost": {
+          "input": 8,
+          "output": 40,
+          "cache_read": 0.4,
+          "cache_write": 10
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 16,
+          "output": 60,
+          "cache_read": 0.8,
+          "cache_write": 20
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 16,
+              "output": 80,
+              "cache_read": 0.8,
+              "cache_write": 20
+            }
+          },
+          "ultrafast": {
+            "request": {
+              "service_tier": "ultrafast"
+            },
+            "cost": null
+          }
+        }
+      },
+      "gpt-6.2-astra-healthcare": {
+        "kind": "chat",
+        "cost": {
+          "input": 8,
+          "output": 40,
+          "cache_read": 0.4,
+          "cache_write": 10
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 16,
+          "output": 60,
+          "cache_read": 0.8,
+          "cache_write": 20
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 16,
+              "output": 80,
+              "cache_read": 0.8,
+              "cache_write": 20
+            }
+          }
+        }
+      },
+      "gpt-6.2-sol": {
+        "kind": "chat",
+        "cost": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.1,
+          "cache_write": 2.5
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 4,
+          "output": 15,
+          "cache_read": 0.2,
+          "cache_write": 5
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 4,
+              "output": 20,
+              "cache_read": 0.2,
+              "cache_write": 5
+            }
+          },
+          "ultrafast": {
+            "request": {
+              "service_tier": "ultrafast"
+            },
+            "cost": null
+          }
+        }
+      },
+      "gpt-6.2-sol-healthcare": {
+        "kind": "chat",
+        "cost": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.1,
+          "cache_write": 2.5
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 4,
+          "output": 15,
+          "cache_read": 0.2,
+          "cache_write": 5
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 4,
+              "output": 20,
+              "cache_read": 0.2,
+              "cache_write": 5
+            }
+          }
+        }
+      },
+      "gpt-6.3-astra": {
+        "kind": "chat",
+        "cost": {
+          "input": 8,
+          "output": 40,
+          "cache_read": 0.4,
+          "cache_write": 10
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 16,
+          "output": 60,
+          "cache_read": 0.8,
+          "cache_write": 20
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 16,
+              "output": 80,
+              "cache_read": 0.8,
+              "cache_write": 20
+            }
+          }
+        }
+      },
+      "gpt-6.3-astra-healthcare": {
+        "kind": "chat",
+        "cost": {
+          "input": 8,
+          "output": 40,
+          "cache_read": 0.4,
+          "cache_write": 10
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 16,
+          "output": 60,
+          "cache_read": 0.8,
+          "cache_write": 20
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "service_tier": "priority"
+            },
+            "cost": {
+              "input": 16,
+              "output": 80,
+              "cache_read": 0.8,
+              "cache_write": 20
+            }
+          }
+        }
+      },
+      "gpt-daybreak-blue-latest": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 5,
+          "output": 30,
+          "cache_read": 0.5,
+          "cache_write": 6.25
+        },
+        "long_context": {
+          "above_input_tokens": 272000,
+          "input": 10,
+          "output": 45,
+          "cache_read": 1,
+          "cache_write": 12.5
+        }
+      },
+      "gpt-daybreak-red-latest": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 12.5,
+          "output": 75,
+          "cache_read": 1.25,
+          "cache_write": 15.625
+        }
+      },
+      "gpt-image-2": {
+        "kind": "image",
+        "deprecated": true
+      },
+      "text-embedding-3-large": {
+        "kind": "embedding",
+        "cost": {
+          "input": 0.13,
+          "output": 0
+        }
+      },
+      "text-embedding-3-small": {
+        "kind": "embedding",
+        "cost": {
+          "input": 0.02,
+          "output": 0
+        }
+      },
+      "text-embedding-ada-002": {
+        "kind": "embedding",
+        "cost": {
+          "input": 0.1,
+          "output": 0
+        }
+      }
+    },
+    "anthropic": {
+      "claude-fable-5": {
+        "kind": "chat",
+        "cost": {
+          "input": 10,
+          "output": 50,
+          "cache_read": 1,
+          "cache_write": 12.5
+        }
+      },
+      "claude-fable-5-1": {
+        "kind": "chat",
+        "cost": {
+          "input": 10,
+          "output": 50,
+          "cache_read": 0.25,
+          "cache_write": 12.5
+        }
+      },
+      "claude-fable-5-2": {
+        "kind": "chat",
+        "cost": {
+          "input": 8,
+          "output": 40,
+          "cache_read": 0.2,
+          "cache_write": 10
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "speed": "fast"
+            },
+            "cost": {
+              "input": 16,
+              "output": 80,
+              "cache_read": 0.4,
+              "cache_write": 20
+            }
+          }
+        }
+      },
+      "claude-haiku-4-5": {
+        "kind": "chat",
+        "cost": {
+          "input": 1,
+          "output": 5,
+          "cache_read": 0.1,
+          "cache_write": 1.25
+        }
+      },
+      "claude-haiku-4-5-20251001": {
+        "kind": "chat",
+        "cost": {
+          "input": 1,
+          "output": 5,
+          "cache_read": 0.1,
+          "cache_write": 1.25
+        }
+      },
+      "claude-haiku-5-5": {
+        "kind": "chat",
+        "cost": {
+          "input": 0.1,
+          "output": 0.5,
+          "cache_read": 0.01,
+          "cache_write": 0.125
+        },
+        "long_context": {
+          "above_input_tokens": 100000,
+          "input": 0.5,
+          "output": 2.5,
+          "cache_read": 0.05,
+          "cache_write": 0.625
+        }
+      },
+      "claude-opus-4-5": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 5,
+          "output": 25,
+          "cache_read": 0.5,
+          "cache_write": 6.25
+        }
+      },
+      "claude-opus-4-5-20251101": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 5,
+          "output": 25,
+          "cache_read": 0.5,
+          "cache_write": 6.25
+        }
+      },
+      "claude-opus-4-6": {
+        "kind": "chat",
+        "cost": {
+          "input": 5,
+          "output": 25,
+          "cache_read": 0.5,
+          "cache_write": 6.25
+        }
+      },
+      "claude-opus-4-7": {
+        "kind": "chat",
+        "cost": {
+          "input": 5,
+          "output": 25,
+          "cache_read": 0.5,
+          "cache_write": 6.25
+        }
+      },
+      "claude-opus-4-8": {
+        "kind": "chat",
+        "cost": {
+          "input": 5,
+          "output": 25,
+          "cache_read": 0.5,
+          "cache_write": 6.25
+        }
+      },
+      "claude-opus-5": {
+        "kind": "chat",
+        "cost": {
+          "input": 5,
+          "output": 25,
+          "cache_read": 0.5,
+          "cache_write": 6.25
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "speed": "fast"
+            },
+            "headers": {
+              "anthropic-beta": "fast-mode-2026-02-01"
+            },
+            "cost": {
+              "input": 10,
+              "output": 50,
+              "cache_read": 1,
+              "cache_write": 12.5
+            }
+          }
+        }
+      },
+      "claude-opus-5-5": {
+        "kind": "chat",
+        "cost": {
+          "input": 4,
+          "output": 20,
+          "cache_read": 0.2,
+          "cache_write": 5
+        },
+        "modes": {
+          "fast": {
+            "request": {
+              "speed": "fast"
+            },
+            "cost": {
+              "input": 8,
+              "output": 40,
+              "cache_read": 0.4,
+              "cache_write": 10
+            }
+          }
+        }
+      },
+      "claude-sonnet-4-6": {
+        "kind": "chat",
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cache_read": 0.3,
+          "cache_write": 3.75
+        }
+      },
+      "claude-sonnet-5": {
+        "kind": "chat",
+        "cost": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.2,
+          "cache_write": 2.5
+        }
+      },
+      "claude-sonnet-5-5": {
+        "kind": "chat",
+        "cost": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.1,
+          "cache_write": 2.5
+        }
+      }
+    },
+    "google": {
+      "deep-research-max-preview-04-2026": {
+        "kind": "chat",
+        "cost": {
+          "input": 2,
+          "output": 12,
+          "cache_read": 0.2
+        },
+        "long_context": {
+          "above_input_tokens": 200000,
+          "input": 4,
+          "output": 18,
+          "cache_read": 0.4
+        }
+      },
+      "deep-research-preview-04-2026": {
+        "kind": "chat",
+        "cost": {
+          "input": 2,
+          "output": 12,
+          "cache_read": 0.2
+        },
+        "long_context": {
+          "above_input_tokens": 200000,
+          "input": 4,
+          "output": 18,
+          "cache_read": 0.4
+        }
+      },
+      "gemini-2.5-flash": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 0.3,
+          "output": 2.5,
+          "cache_read": 0.03
+        }
+      },
+      "gemini-2.5-flash-image": {
+        "kind": "image",
+        "deprecated": true,
+        "cost": {
+          "input": 0.3,
+          "output": 2.5
+        }
+      },
+      "gemini-2.5-flash-lite": {
+        "kind": "chat",
+        "cost": {
+          "input": 0.1,
+          "output": 0.4,
+          "cache_read": 0.01
+        }
+      },
+      "gemini-2.5-flash-preview-tts": {
+        "kind": "speech",
+        "deprecated": true,
+        "cost": {
+          "input": 0.5,
+          "output": 10
+        }
+      },
+      "gemini-2.5-pro": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 0.75,
+          "output": 3.75,
+          "cache_read": 0.075
+        }
+      },
+      "gemini-2.5-pro-preview-tts": {
+        "kind": "speech",
+        "deprecated": true,
+        "cost": {
+          "input": 1,
+          "output": 20
+        }
+      },
+      "gemini-3-flash-preview": {
+        "kind": "chat",
+        "cost": {
+          "input": 0.5,
+          "output": 3,
+          "cache_read": 0.05
+        }
+      },
+      "gemini-3-pro-image": {
+        "kind": "image",
+        "cost": {
+          "input": 2,
+          "output": 12
+        }
+      },
+      "gemini-3.1-flash-image": {
+        "kind": "image",
+        "deprecated": true,
+        "cost": {
+          "input": 0.5,
+          "output": 3
+        }
+      },
+      "gemini-3.1-flash-lite": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 0.25,
+          "output": 1.5,
+          "cache_read": 0.025
+        }
+      },
+      "gemini-3.1-flash-lite-image": {
+        "kind": "image",
+        "cost": {
+          "input": 0.25,
+          "output": 1.5
+        }
+      },
+      "gemini-3.1-flash-live-preview": {
+        "kind": "realtime",
+        "cost": {
+          "input": 0.75,
+          "output": 4.5
+        }
+      },
+      "gemini-3.1-flash-tts-preview": {
+        "kind": "speech",
+        "deprecated": true,
+        "cost": {
+          "input": 1,
+          "output": 20
+        }
+      },
+      "gemini-3.1-pro-preview": {
+        "kind": "chat",
+        "cost": {
+          "input": 2,
+          "output": 12,
+          "cache_read": 0.2
+        },
+        "long_context": {
+          "above_input_tokens": 200000,
+          "input": 4,
+          "output": 18,
+          "cache_read": 0.4
+        }
+      },
+      "gemini-3.1-pro-preview-customtools": {
+        "kind": "chat",
+        "cost": {
+          "input": 2,
+          "output": 12,
+          "cache_read": 0.2
+        },
+        "long_context": {
+          "above_input_tokens": 200000,
+          "input": 4,
+          "output": 18,
+          "cache_read": 0.4
+        }
+      },
+      "gemini-3.5-flash": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 1.5,
+          "output": 9,
+          "cache_read": 0.15
+        }
+      },
+      "gemini-3.5-flash-lite": {
+        "kind": "chat",
+        "cost": {
+          "input": 0.3,
+          "output": 2.5,
+          "cache_read": 0.03
+        }
+      },
+      "gemini-3.5-live-translate-preview": {
+        "kind": "realtime",
+        "cost": {
+          "input": 3.5,
+          "output": 21
+        }
+      },
+      "gemini-3.6-flash": {
+        "kind": "chat",
+        "cost": {
+          "input": 0.75,
+          "output": 3.75,
+          "cache_read": 0.075
+        }
+      },
+      "gemini-3.7-flash": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 0.75,
+          "output": 3.75,
+          "cache_read": 0.075
+        }
+      },
+      "gemini-3.8-flash": {
+        "kind": "chat",
+        "cost": {
+          "input": 0.75,
+          "output": 3.75,
+          "cache_read": 0.075
+        }
+      },
+      "gemini-4-argon": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 4,
+          "output": 20,
+          "cache_read": 0.2
+        }
+      },
+      "gemini-4-carbon": {
+        "kind": "chat",
+        "cost": {
+          "input": 4,
+          "output": 20,
+          "cache_read": 0.2
+        }
+      },
+      "gemini-4-hydrogen": {
+        "kind": "chat",
+        "cost": {
+          "input": 1.5,
+          "output": 7.5,
+          "cache_read": 0.075
+        }
+      },
+      "gemini-4-neon": {
+        "kind": "chat",
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cache_read": 0.15
+        }
+      },
+      "gemini-embedding-001": {
+        "kind": "embedding",
+        "deprecated": true,
+        "cost": {
+          "input": 0.15,
+          "output": 0
+        }
+      },
+      "gemini-embedding-2": {
+        "kind": "embedding",
+        "cost": {
+          "input": 0.2,
+          "output": 0
+        }
+      },
+      "gemini-flash-latest": {
+        "kind": "chat",
+        "cost": {
+          "input": 0.75,
+          "output": 3.75,
+          "cache_read": 0.075
+        }
+      },
+      "gemini-flash-lite-latest": {
+        "kind": "chat",
+        "cost": {
+          "input": 0.3,
+          "output": 2.5,
+          "cache_read": 0.03
+        }
+      },
+      "gemini-pro-latest": {
+        "kind": "chat",
+        "cost": {
+          "input": 2,
+          "output": 12,
+          "cache_read": 0.2
+        },
+        "long_context": {
+          "above_input_tokens": 200000,
+          "input": 4,
+          "output": 18,
+          "cache_read": 0.4
+        }
+      },
+      "gemma-4-26b-a4b-it": {
+        "kind": "chat",
+        "cost": {
+          "input": 0,
+          "output": 0
+        }
+      },
+      "gemma-4-31b-it": {
+        "kind": "chat",
+        "cost": {
+          "input": 0,
+          "output": 0
+        }
+      },
+      "lyria-3-clip-preview": {
+        "kind": "chat"
+      },
+      "lyria-3-pro-preview": {
+        "kind": "chat"
+      }
+    },
+    "deepseek": {
+      "deepseek-flash": {
+        "kind": "chat",
+        "cost": {
+          "input": 0.15,
+          "output": 0.6,
+          "cache_read": 0.003
+        }
+      },
+      "deepseek-v4-flash": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 0.15,
+          "output": 0.6,
+          "cache_read": 0.003
+        }
+      },
+      "deepseek-v4-flash-vision-exp": {
+        "kind": "chat",
+        "deprecated": true,
+        "cost": {
+          "input": 0.15,
+          "output": 0.6,
+          "cache_read": 0.003
+        }
+      },
+      "deepseek-v4-pro": {
+        "kind": "chat",
+        "cost": {
+          "input": 0.66,
+          "output": 1.98,
+          "cache_read": 0.022
+        }
+      }
+    },
+    "xai": {
+      "grok-4.20-0309-non-reasoning": {
+        "kind": "chat",
+        "cost": {
+          "input": 1.25,
+          "output": 2.5,
+          "cache_read": 0.2
+        },
+        "long_context": {
+          "above_input_tokens": 200000,
+          "input": 2.5,
+          "output": 5,
+          "cache_read": 0.4
+        }
+      },
+      "grok-4.20-0309-reasoning": {
+        "kind": "chat",
+        "cost": {
+          "input": 1.25,
+          "output": 2.5,
+          "cache_read": 0.2
+        },
+        "long_context": {
+          "above_input_tokens": 200000,
+          "input": 2.5,
+          "output": 5,
+          "cache_read": 0.4
+        }
+      },
+      "grok-4.20-multi-agent-0309": {
+        "kind": "chat",
+        "cost": {
+          "input": 1.25,
+          "output": 2.5,
+          "cache_read": 0.2
+        },
+        "long_context": {
+          "above_input_tokens": 200000,
+          "input": 2.5,
+          "output": 5,
+          "cache_read": 0.4
+        }
+      },
+      "grok-4.3": {
+        "kind": "chat",
+        "cost": {
+          "input": 1.25,
+          "output": 2.5,
+          "cache_read": 0.2
+        },
+        "long_context": {
+          "above_input_tokens": 200000,
+          "input": 2.5,
+          "output": 5,
+          "cache_read": 0.4
+        }
+      },
+      "grok-4.5": {
+        "kind": "chat",
+        "cost": {
+          "input": 2,
+          "output": 6,
+          "cache_read": 0.3
+        },
+        "long_context": {
+          "above_input_tokens": 200000,
+          "input": 4,
+          "output": 12,
+          "cache_read": 0.6
+        }
+      },
+      "grok-4.6": {
+        "kind": "chat",
+        "cost": {
+          "input": 2,
+          "output": 6,
+          "cache_read": 0.5
+        },
+        "long_context": {
+          "above_input_tokens": 200000,
+          "input": 4,
+          "output": 12,
+          "cache_read": 1
+        }
+      },
+      "grok-4.7": {
+        "kind": "chat",
+        "cost": {
+          "input": 2,
+          "output": 6,
+          "cache_read": 0.5
+        },
+        "long_context": {
+          "above_input_tokens": 200000,
+          "input": 4,
+          "output": 12,
+          "cache_read": 1
+        }
+      },
+      "grok-imagine-image": {
+        "kind": "image"
+      },
+      "grok-imagine-video": {
+        "kind": "video"
+      },
+      "grok-imagine-video-1.5": {
+        "kind": "video"
+      },
+      "grok-imagine-video-1.5-lite": {
+        "kind": "video"
+      }
+    }
+  }
+}

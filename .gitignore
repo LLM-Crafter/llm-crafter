@@ -20,3 +20,6 @@ npm-debug.log*
 
 #vitepress
 docs/.vitepress/cache/
+
+# Benchmark output
+bench-results/

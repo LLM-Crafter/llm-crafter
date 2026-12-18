@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
+const { SERVICE_TIERS } = require('../config/modelPricing');
 
 const agentSchema = new mongoose.Schema(
   {
@@ -92,6 +93,14 @@ const agentSchema = new mongoose.Schema(
         reasoning_effort: {
           type: String,
           enum: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', null],
+          default: null,
+        },
+        // OpenAI processing tier: "fast" and "ultrafast" answer sooner at a higher
+        // price. Ignored by other providers. When null no tier is sent, so the
+        // OpenAI project's own setting applies.
+        service_tier: {
+          type: String,
+          enum: [...SERVICE_TIERS, null],
           default: null,
         },
       },
@@ -290,6 +299,14 @@ const agentSchema = new mongoose.Schema(
         type: Boolean,
         default: true,
       },
+      // Show the planner's funnel state to the responder. When false, the responder
+      // prompt doesn't depend on the planner's last round, so the responder starts
+      // while that round runs (native planner) and its reply is kept unless the
+      // planner asks for more tools. Default: true.
+      graph_responder_funnel_state: {
+        type: Boolean,
+        default: true,
+      },
       // How the graph planner calls tools. "native" uses the provider's tool
       // calling and re-plans after every batch of results; "json" uses the
       // older JSON-plan rounds. Native falls back to JSON automatically when
@@ -318,6 +335,11 @@ const agentSchema = new mongoose.Schema(
           type: String,
           default: null,
         },
+        // Per-step overrides of llm_settings.parameters.service_tier, e.g. a fast
+        // responder with a standard planner. "default" forces the standard tier.
+        planner_service_tier: { type: String, enum: [...SERVICE_TIERS, null], default: null },
+        responder_service_tier: { type: String, enum: [...SERVICE_TIERS, null], default: null },
+        critic_service_tier: { type: String, enum: [...SERVICE_TIERS, null], default: null },
         // Model that selects skills when Jev isn't used. When omitted, a small
         // model from the agent's provider is used (see agentGraph/skills.js).
         selector_model: {

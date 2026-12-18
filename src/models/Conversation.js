@@ -47,6 +47,12 @@ const messageSchema = new mongoose.Schema({
     {
       step: String,
       reasoning: String,
+      // Planner round the step belongs to (graph agents)
+      round: Number,
+      // ms from the start of the turn to the start of the step, and how long it
+      // took; steps that ran at the same time overlap
+      started_ms: Number,
+      duration_ms: Number,
       timestamp: {
         type: Date,
         default: Date.now,

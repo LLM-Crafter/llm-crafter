@@ -11,6 +11,8 @@
     "dev": "nodemon src/app.js",
     "test": "jest",
     "test:providers": "node test-default-providers.js",
+    "sync:models": "node scripts/sync-model-catalog.js",
+    "sync:models:check": "node scripts/sync-model-catalog.js --check",
     "lint": "eslint src/",
     "lint:fix": "eslint src/ --fix",
     "format": "prettier --write \"src/**/*.js\" \"*.js\" \"*.json\" \"*.md\"",
