@@ -793,6 +793,9 @@ class EmailAgentService {
           message_id: messageId,
           in_reply_to: thread.inReplyTo,
           subject: thread.subject,
+          // Effective recipient, same field the automatic reply path sets.
+          reply_to: outbound.to[0] || null,
+          cc_addresses: outbound.cc || [],
           body_html: draftHtml,
         },
       },
