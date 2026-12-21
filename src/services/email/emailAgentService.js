@@ -215,6 +215,9 @@ class EmailAgentService {
           from_email: email.from_address,
           from_name: email.from_name,
           reply_to: email.reply_to || null,
+          // Kept so staff-composed replies later in the thread go to the
+          // same recipient the automatic reply would have used.
+          resolved_reply_to: recipientResolution?.meets_threshold ? recipientResolution.to : null,
           to_addresses: email.to_addresses || [],
           cc_addresses: email.cc_addresses || [],
           body_html: email.body_html || null,
@@ -864,10 +867,21 @@ class EmailAgentService {
       message.channel_info?.email?.message_id === inReplyTo
     ) || inboundMessages[0];
 
+    // Same recipient rule as the automatic reply path: an AI-resolved
+    // recipient, then Reply-To, then From, taken from the latest inbound
+    // message. Portal lead notifications come From a system address with the
+    // buyer in Reply-To, so the thread starter's From is the wrong default.
+    const latestInboundEmail = inboundMessages[inboundMessages.length - 1]?.channel_info?.email || {};
+    const defaultTo = latestInboundEmail.resolved_reply_to
+      || latestInboundEmail.reply_to
+      || latestInboundEmail.from_email
+      || meta.from_email
+      || conversation.user_identifier;
+
     return {
       to: Array.isArray(to) && to.length > 0
         ? to
-        : [meta.from_email || conversation.user_identifier].filter(Boolean),
+        : [defaultTo].filter(Boolean),
       subject: subject || emailUtils.buildReplySubject(meta.subject || ''),
       inReplyTo,
       references: inReplyTo ? [inReplyTo] : [],

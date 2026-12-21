@@ -271,6 +271,49 @@ describe('buildThreadOutboundFields', () => {
     expect(fields.to).toEqual(['bob@example.com']);
     expect(fields.subject).toBe('Your refund');
   });
+
+  const leadConversation = (inbound) => ({
+    user_identifier: 'leads@portal.example',
+    channel_metadata: {
+      email: { from_email: 'leads@portal.example', subject: 'New lead', message_id: '<lead@portal.example>' },
+    },
+    getDecryptedMessages: () => inbound.map((email, i) => ({
+      role: 'user',
+      content: `msg ${i}`,
+      channel_info: { channel: 'email', email },
+    })),
+  });
+
+  test('replies to the Reply-To of a portal lead, not its system sender', () => {
+    const fields = emailAgentService.buildThreadOutboundFields({
+      conversation: leadConversation([
+        { message_id: '<lead@portal.example>', from_email: 'leads@portal.example', reply_to: 'buyer@example.com' },
+      ]),
+    });
+
+    expect(fields.to).toEqual(['buyer@example.com']);
+  });
+
+  test('prefers an AI-resolved recipient over Reply-To and From', () => {
+    const fields = emailAgentService.buildThreadOutboundFields({
+      conversation: leadConversation([
+        { message_id: '<lead@portal.example>', from_email: 'leads@portal.example', resolved_reply_to: 'buyer@example.com' },
+      ]),
+    });
+
+    expect(fields.to).toEqual(['buyer@example.com']);
+  });
+
+  test('follows the latest inbound sender once the customer writes directly', () => {
+    const fields = emailAgentService.buildThreadOutboundFields({
+      conversation: leadConversation([
+        { message_id: '<lead@portal.example>', from_email: 'leads@portal.example', reply_to: 'old@example.com' },
+        { message_id: '<re@example.com>', from_email: 'buyer@example.com', reply_to: null },
+      ]),
+    });
+
+    expect(fields.to).toEqual(['buyer@example.com']);
+  });
 });
 
 describe('_assertAgentWroteDraft', () => {
